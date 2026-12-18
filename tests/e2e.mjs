@@ -88,8 +88,89 @@ async function manualFlow() {
   await page.context().close();
 }
 
+// A stand-in for the browser's speech recognizer that the test drives by hand.
+const FAKE_SR = () => {
+  window.__sr = [];
+  class FakeSR {
+    constructor() { window.__sr.push(this); this.running = false; }
+    start() { this.running = true; }
+    stop() { this.running = false; setTimeout(() => this.onend?.(), 0); }
+    abort() { this.stop(); }
+  }
+  window.SpeechRecognition = FakeSR;
+  Object.defineProperty(window, 'webkitSpeechRecognition', { value: undefined, configurable: true });
+  window.__say = text => {
+    const r = window.__sr[window.__sr.length - 1];
+    const alt = { transcript: text, confidence: 0.9 };
+    const result = Object.assign([alt], { isFinal: false });
+    r.onresult?.({ resultIndex: 0, results: [result] });
+  };
+  window.__end = () => { const r = window.__sr[window.__sr.length - 1]; r.running = false; r.onend?.(); };
+};
+const NO_SR = () => {
+  Object.defineProperty(window, 'SpeechRecognition', { value: undefined, configurable: true });
+  Object.defineProperty(window, 'webkitSpeechRecognition', { value: undefined, configurable: true });
+};
+
+async function openWith(page, script) {
+  await page.fill('#script', script);
+  await page.click('#go');
+  await page.waitForSelector('#stage', { state: 'visible' });
+}
+const nowIndex = page => page.evaluate(() => document.querySelector('#text .w.now')?.dataset.i ?? null);
+
+async function voiceFlow() {
+  const page = await newPage(FAKE_SR);
+  await openWith(page, 'hello there my good friends');
+  await page.click('#voice');
+  check('voice switch turns on', (await page.getAttribute('#voice', 'aria-checked')) === 'true');
+  check('speed slider hides in voice mode', !(await page.isVisible('#speed')));
+  check('a recognizer is listening', await page.evaluate(() => window.__sr.length === 1 && window.__sr[0].running));
+
+  await page.evaluate(() => window.__say('hello there'));
+  check('spoken word is highlighted', (await nowIndex(page)) === '1', `now=${await nowIndex(page)}`);
+  check('earlier words are marked said', (await page.locator('#text .w.said').count()) === 1);
+
+  await page.evaluate(() => window.__end());
+  await sleep(400);
+  check('recognizer restarts after it stops on its own', await page.evaluate(() => window.__sr.length === 2 && window.__sr[1].running));
+
+  await page.evaluate(() => window.__say('hello there my good'));
+  check('follow continues after restart', (await nowIndex(page)) === '3', `now=${await nowIndex(page)}`);
+  await sleep(1200);
+  const gap = await page.evaluate(() => {
+    const w = document.querySelector('#text .w.now').getBoundingClientRect(), l = document.getElementById('line').getBoundingClientRect();
+    return Math.abs((w.top + w.height / 2) - (l.top + l.height / 2));
+  });
+  check('current word scrolls to the reading line', gap < 6, `off by ${gap}px`);
+
+  await page.click('#rec');
+  await sleep(200);
+  check('starting a recording resets the highlight', (await nowIndex(page)) === null);
+  await page.evaluate(() => window.__say('hello'));
+  check('follow works while recording', (await nowIndex(page)) === '0');
+  await page.click('#rec');
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  check('recognizer stops when the camera closes', await page.evaluate(() => window.__sr.every(r => !r.running)));
+
+  await page.click('#again');
+  await page.waitForSelector('#stage', { state: 'visible' });
+  check('voice mode is remembered', (await page.getAttribute('#voice', 'aria-checked')) === 'true' && !(await page.isVisible('#speed')));
+  await page.click('#voice');
+  check('turning voice off brings the slider back', await page.isVisible('#speed'));
+  await page.context().close();
+
+  const plain = await newPage(NO_SR);
+  await openWith(plain, 'hello there');
+  check('voice switch is disabled without speech support', await plain.locator('#voice').isDisabled());
+  check('explains why voice is unavailable', ((await plain.textContent('#voicenote')) || '').includes("isn't supported"));
+  check('slider still works without speech support', await plain.isVisible('#speed'));
+  await plain.context().close();
+}
+
 try {
   await manualFlow();
+  await voiceFlow();
 } catch (e) {
   check('run without exceptions', false, e.stack);
 } finally {

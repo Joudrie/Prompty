@@ -1,5 +1,5 @@
 import { FORMATS, QUALITIES, cropRect, outputSize, supportedQualities, supportsFps } from './formats.js';
-import { tokenize } from './follow.js';
+import { tokenize, createFollower } from './follow.js';
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -238,6 +238,85 @@ function finish() {
   $('info').textContent = `${size} · ${(blob.size / 1e6).toFixed(1)} MB · .${ext}`;
   $('stage').style.display = 'none'; $('done').style.display = 'flex';
 }
+
+// ---------- follow my voice ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let voiceOn = store.get('tp-voice', '0') === '1' && !!SR;
+let follower = null, recog = null, listening = false, restartTimer;
+
+function markWords(pos) {
+  for (const w of $('text').querySelectorAll('.w')) {
+    const i = +w.dataset.i;
+    w.classList.toggle('said', i < pos);
+    w.classList.toggle('now', i === pos);
+  }
+}
+
+function listen() {
+  if (!SR || !voiceOn || !listening) return;
+  clearTimeout(restartTimer);
+  const r = recog = new SR();
+  r.continuous = true;
+  r.interimResults = true;
+  r.lang = navigator.language || 'en-US';
+  let delay = 250;
+  r.onresult = e => {
+    const res = e.results[e.results.length - 1];
+    const before = follower.pos, pos = follower.feed(res[0].transcript);
+    if (pos !== before) { markWords(pos); scrollToWord(pos); }
+    $('voicenote').textContent = '';
+  };
+  r.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      $('voicenote').textContent = 'Microphone access for voice follow was blocked, so the speed slider is back.';
+      setVoice(false);
+    } else if (e.error === 'network') {
+      $('voicenote').textContent = 'Voice follow needs an internet connection. Retrying…';
+      delay = 2000;
+    }
+  };
+  r.onend = () => {
+    if (recog !== r || !listening || !voiceOn) return;
+    restartTimer = setTimeout(listen, delay);   // browsers stop listening after silence; keep going
+  };
+  try { r.start(); } catch { restartTimer = setTimeout(listen, 1000); }
+}
+
+function stopListening() {
+  listening = false;
+  clearTimeout(restartTimer);
+  const r = recog; recog = null;
+  try { r?.stop(); } catch {}
+}
+
+function setVoice(on) {
+  voiceOn = on && !!SR;
+  store.set('tp-voice', voiceOn ? '1' : '0');
+  $('voice').setAttribute('aria-checked', voiceOn);
+  setManual(!voiceOn);
+  if (voiceOn) {
+    if (follower && follower.pos >= 0) { markWords(follower.pos); scrollToWord(follower.pos); }
+    if (!listening && stream) { listening = true; listen(); }
+  } else {
+    stopListening();
+    markWords(-1);
+  }
+}
+
+$('voice').onclick = () => setVoice(!voiceOn);
+
+if (!SR) {
+  $('voice').disabled = true;
+  $('voicenote').textContent = "Voice follow isn't supported in this browser. Try Chrome or Safari.";
+}
+
+hooks.onOpen = tokens => {
+  follower = createFollower(tokens);
+  markWords(-1);
+  setVoice(voiceOn);
+};
+hooks.onClose = () => stopListening();
+hooks.onRecordStart = () => { follower?.reset(); markWords(-1); };
 
 $('save').onclick = async () => {
   const name = 'prompty-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.' + ext;
