@@ -23,8 +23,8 @@ const browser = await chromium.launch({
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
 });
 
-async function newPage(initScript) {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, permissions: ['camera', 'microphone'] });
+async function newPage(initScript, viewport = { width: 390, height: 844 }) {
+  const ctx = await browser.newContext({ viewport, permissions: ['camera', 'microphone'] });
   const page = await ctx.newPage();
   page.on('pageerror', e => check('no page errors', false, e.message));
   if (initScript) await page.addInitScript(initScript);
@@ -229,7 +229,7 @@ async function robustnessFlow() {
   await sleep(1200);
   check('failed quality switch keeps the old setting', (await page.textContent('#quality')) === label, `${label} -> ${await page.textContent('#quality')}`);
   check('failed quality switch keeps a live camera', await page.evaluate(() => window.__streams.at(-1).getVideoTracks()[0].readyState === 'live'));
-  check('failed quality switch says so', ((await page.textContent('#camnote')) || '').includes('Could not switch'));
+  check('failed quality switch says so', ((await page.textContent('#camnote')) || '').includes("Couldn't switch quality"));
 
   await page.click('#rec');
   await sleep(600);
@@ -246,7 +246,120 @@ async function robustnessFlow() {
   await page.context().close();
 }
 
+const LONG = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of my script has a few words in it.`).join('\n');
+const centerGap = (page, sel) => page.evaluate(sel => {
+  const w = document.querySelector(sel).getBoundingClientRect(), l = document.getElementById('line').getBoundingClientRect();
+  return (w.top + w.height / 2) - (l.top + l.height / 2);
+}, sel);
+const translate = page => page.evaluate(() => getComputedStyle(document.getElementById('text')).transform);
+
+async function polishFlow() {
+  // Script screen shows how long the script is.
+  let page = await newPage();
+  await page.fill('#script', Array(50).fill('word').join(' '));
+  check('script screen shows word count and read time', ((await page.textContent('#stats')) || '').includes('50 words, about 20 seconds'), await page.textContent('#stats'));
+
+  // Controls get out of the way while recording.
+  await page.fill('#script', LONG);
+  await page.click('#go');
+  await page.waitForSelector('#stage', { state: 'visible' });
+  await page.click('#rec');
+  await sleep(400);
+  check('Close is hidden while recording', !(await page.isVisible('#close')));
+  check('format row is hidden while recording', !(await page.isVisible('#formats')));
+
+  // Tap the script to pause and resume manual scrolling.
+  await sleep(3300);
+  await page.click('#prompt');
+  await sleep(150);
+  const t1 = await translate(page);
+  await sleep(500);
+  check('tapping the script pauses scrolling', (await translate(page)) === t1);
+  check('paused state is shown', await page.isVisible('#paused'));
+  await page.click('#prompt');
+  await sleep(400);
+  check('tapping again resumes scrolling', (await translate(page)) !== t1);
+  await page.click('#rec');
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  const info = (await page.textContent('#info')) || '';
+  check('take summary is plain language', /seconds?/.test(info) && info.includes('9:16') && !info.includes('MB'), info);
+
+  // Manual scroll stops at the end of the script.
+  await page.click('#again');
+  await page.waitForSelector('#stage', { state: 'visible' });
+  await page.close();
+  page = await newPage();
+  await page.fill('#script', 'Short script that ends quickly.');
+  await page.click('#go');
+  await page.waitForSelector('#stage', { state: 'visible' });
+  await page.evaluate(() => { const s = document.getElementById('speed'); s.value = 100; s.dispatchEvent(new Event('input')); });
+  await page.click('#rec');
+  await sleep(5500);
+  const endGap = await centerGap(page, '#text .w:last-child');
+  check('manual scroll stops with the last word on the reading line', endGap > -4, `last word ${endGap}px above the line`);
+
+  // Stopping during the countdown leaves a clean slate for the next take.
+  await page.click('#rec');
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  await page.click('#again');
+  await page.waitForSelector('#stage', { state: 'visible' });
+  await page.click('#rec');
+  await sleep(500);
+  await page.click('#rec');
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  await page.click('#again');
+  await page.waitForSelector('#stage', { state: 'visible' });
+  check('countdown is gone after stopping during it', !(await page.isVisible('#count')));
+  await page.click('#rec');
+  await sleep(300);
+  check('record works right after a stop during the countdown', await page.evaluate(() => document.getElementById('rec').classList.contains('on')));
+  await page.click('#rec');
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  await page.close();
+
+  // Text size change in voice mode keeps the current word on the line.
+  page = await newPage(FAKE_SR);
+  await openWith(page, LONG);
+  if ((await page.getAttribute('#voice', 'aria-checked')) !== 'true') await page.click('#voice');
+  await page.evaluate(() => window.__say('line 1 of my script has a few words in it line 2 of my script has'));
+  await sleep(1200);
+  await page.click('#bigger'); await page.click('#bigger'); await page.click('#bigger');
+  await sleep(1200);
+  const g = Math.abs(await centerGap(page, '#text .w.now'));
+  check('bigger text in voice mode keeps the current word on the line', g < 6, `off by ${g}px`);
+  await page.close();
+
+  // Browsers that can't record say so instead of failing silently.
+  page = await newPage(() => { delete window.MediaRecorder; });
+  await page.fill('#script', 'hello there');
+  await page.click('#go');
+  await sleep(500);
+  check("browsers that can't record get a clear message", ((await page.textContent('#err')) || '').includes("can't record"), await page.textContent('#err'));
+  await page.close();
+
+  // Screen stays awake after switching apps and coming back.
+  page = await newPage(() => {
+    window.__locks = 0;
+    Object.defineProperty(navigator, 'wakeLock', { value: { request: async () => { window.__locks++; return { release: async () => {} }; } } });
+  });
+  await openWith(page, 'hello there');
+  await sleep(300);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await sleep(300);
+  check('screen wake lock is requested again on return', await page.evaluate(() => window.__locks >= 2));
+  await page.close();
+
+  // Landscape: controls don't cover the script.
+  page = await newPage(null, { width: 844, height: 390 });
+  await openWith(page, LONG);
+  await sleep(500);
+  const overlap = await page.evaluate(() => document.getElementById('prompt').getBoundingClientRect().bottom - document.getElementById('bottom').getBoundingClientRect().top);
+  check('landscape controls do not cover the script', overlap <= 1, `overlap ${overlap}px`);
+  await page.close();
+}
+
 try {
+  await polishFlow();
   await manualFlow();
   await robustnessFlow();
   await voiceFlow();

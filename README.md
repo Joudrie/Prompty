@@ -7,8 +7,8 @@ A free teleprompter for content creators. No account, no subscription, nothing u
    **9:16** Reels, TikTok and Shorts · **16:9** YouTube · **1:1** Square · **4:5** Feed.
 3. Pick your quality with the chip next to the record button (720p, 1080p or 4K at 30 or 60 fps; only what your camera can do is offered).
 4. Choose how the script moves:
-   - **Speed bar** at the top: drag from 🐢 to 🐇. Scrolling starts after the 3-2-1 countdown.
-   - **🎤 Follow my voice**: the word you're saying lights up and the script keeps pace with you. Slow down, pause for effect, skip a word or ad-lib, and it waits for you.
+   - **Speed bar** at the top: drag from slow to fast. Scrolling starts after the 3-2-1 countdown. Tap the script to pause, tap again to carry on.
+   - **Voice**: the word you're saying lights up and the script keeps pace with you. Slow down, pause for effect, skip a word or ad-lib, and it waits for you.
 5. Record, then save or share the video. The script is never in the video.
 
 ## Put it online for free (GitHub Pages)
@@ -43,3 +43,5 @@ Files:
 - `src/app.js`: camera, recording, scrolling, voice follow
 - `src/formats.js`: formats, quality options and crop math
 - `src/follow.js`: matches what you say to the script
+- `src/text.js`: word count, read time and clock text
+- `icon.svg`, `icon-*.png`, `manifest.webmanifest`: app icon and Add to Home Screen settings

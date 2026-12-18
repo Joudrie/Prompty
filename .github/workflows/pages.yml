@@ -36,7 +36,7 @@ jobs:
       - name: Collect site files
         run: |
           mkdir _site
-          cp index.html _site/
+          cp index.html manifest.webmanifest icon.svg icon-*.png _site/
           cp -r src _site/
           touch _site/.nojekyll
       - uses: actions/configure-pages@v5

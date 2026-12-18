@@ -1,80 +1,126 @@
 import { FORMATS, QUALITIES, cropRect, outputSize, supportedQualities, supportsFps } from './formats.js';
 import { tokenize, createFollower, createTranscriptTracker } from './follow.js';
+import { scriptStats, formatClock } from './text.js';
 
 const $ = id => document.getElementById(id);
 const store = {
   get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
 };
+const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 
 export const state = {
   recording: false,
-  format: store.get('tp-format', 'vertical'),
-  quality: store.get('tp-quality', '1080p'),
-  fps: +store.get('tp-fps', 30),
-  speed: +store.get('tp-speed', 30),   // slider 0–100
-  size: +store.get('tp-size', 30),
+  format: FORMATS.some(f => f.id === store.get('tp-format')) ? store.get('tp-format') : 'vertical',
+  quality: QUALITIES.some(q => q.id === store.get('tp-quality')) ? store.get('tp-quality') : '1080p',
+  fps: store.get('tp-fps') === '60' ? 60 : 30,
+  speed: num(store.get('tp-speed'), 30, 0, 100),   // slider 0–100
+  size: num(store.get('tp-size'), 30, 18, 64),
   manual: true,
 };
 
 let stream, caps = {}, recorder, chunks = [], blob, ext = 'mp4', tick, lock, recTrack, playUrl, camGen = 0, opening = false;
-let y = 0, targetY = null, scrolling = false, last = 0, drawing = false;
+let y = 0, targetY = null, scrolling = false, paused = false, last = 0, drawing = false, takeStart = 0, takeFormat = null, countTimer = null;
 const view = $('view'), ctx = view.getContext('2d'), cam = $('cam');
 
-// ---------- setup screen ----------
-$('script').value = store.get('tp-script', '');
-$('script').addEventListener('input', () => store.set('tp-script', $('script').value));
+// ---------- script screen ----------
+const script = $('script');
+script.value = store.get('tp-script', '');
+let undoText = null, undoTimer;
+
+function updateSetup() {
+  $('stats').textContent = scriptStats(script.value).label;
+  $('clear').hidden = !script.value && undoText === null;
+  $('clear').textContent = undoText !== null ? 'Undo' : 'Clear';
+}
+script.addEventListener('input', () => {
+  store.set('tp-script', script.value);
+  if (script.value) { undoText = null; clearTimeout(undoTimer); }
+  $('err').textContent = '';
+  updateSetup();
+});
+
+$('clear').onclick = () => {
+  if (undoText !== null) { script.value = undoText; undoText = null; }
+  else { undoText = script.value; script.value = ''; clearTimeout(undoTimer); undoTimer = setTimeout(() => { undoText = null; updateSetup(); }, 6000); }
+  store.set('tp-script', script.value);
+  updateSetup();
+};
+
+$('paste').onclick = async () => {
+  try {
+    const t = await navigator.clipboard.readText();
+    if (!t.trim()) throw new Error('empty');
+    script.value = t; script.dispatchEvent(new Event('input'));
+  } catch {
+    script.focus();
+    $('err').textContent = 'Press and hold in the box, then tap Paste.';
+  }
+};
 
 // ---------- prompter text ----------
 const pxPerSec = () => 15 + state.speed / 100 * 185;
+let spans = [];
 
 function renderText() {
   const text = $('text');
   text.textContent = '';
   // Keep the script's line breaks: split into words and whitespace, wrap words in spans.
   let i = 0;
-  for (const part of $('script').value.trim().split(/(\s+)/)) {
+  for (const part of script.value.trim().split(/(\s+)/)) {
     if (!part) continue;
     if (/^\s+$/.test(part)) { text.append(part); continue; }
     const s = document.createElement('span');
     s.className = 'w'; s.dataset.i = i++; s.textContent = part;
     text.append(s);
   }
-  return tokenize($('script').value);
+  spans = [...text.querySelectorAll('.w')];
+  marked = -1;
+  return tokenize(script.value);
 }
 
 function showSettings() {
-  $('text').style.fontSize = state.size + 'px';
+  $('col').style.fontSize = state.size + 'px';
   $('speed').value = state.speed;
   $('speed').style.setProperty('--p', state.speed + '%');
   store.set('tp-speed', state.speed); store.set('tp-size', state.size);
 }
 
-// Start position: first word centered on the reading line.
-function startY() {
-  const w = $('text').querySelector('.w');
-  return w ? w.offsetTop + w.offsetHeight / 2 : 0;
-}
+const center = w => w.offsetTop + w.offsetHeight / 2;
+const startY = () => spans.length ? center(spans[0]) : 0;    // first word on the reading line
+const endY = () => spans.length ? center(spans[spans.length - 1]) : 0;   // last word on the reading line
 
 function place() { $('text').style.transform = `translateY(${$('prompt').clientHeight * 0.45 - y}px)`; }
 
 // Move the script so word i sits on the reading line (eased in the frame loop).
 export function scrollToWord(i) {
-  const w = $('text').querySelector(`.w[data-i="${i}"]`);
-  if (w) targetY = w.offsetTop + w.offsetHeight / 2;
+  if (spans[i]) targetY = center(spans[i]);
 }
 
 export function setManual(on) {
   state.manual = on;
   $('speedbox').hidden = !on;
+  $('following').hidden = on;
   targetY = null;
+  setPaused(false);
 }
+
+function setPaused(on) {
+  paused = on;
+  $('paused').hidden = !on;
+}
+
+$('prompt').onclick = () => {
+  if (state.manual && scrolling) setPaused(!paused);
+};
 
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (state.manual && scrolling) { y += pxPerSec() * dt; place(); }
-  else if (!state.manual && targetY !== null) {
+  if (state.manual && scrolling && !paused) {
+    const end = endY();
+    if (y < end) { y = Math.min(end, y + pxPerSec() * dt); place(); }
+  } else if (!state.manual && targetY !== null) {
     y += (targetY - y) * Math.min(1, dt * 6);
     if (Math.abs(targetY - y) < 0.5) y = targetY;
     place();
@@ -87,6 +133,7 @@ requestAnimationFrame(now => { last = now; frame(now); });
 // ---------- camera + canvas ----------
 const fmt = () => FORMATS.find(f => f.id === state.format) || FORMATS[0];
 const qual = () => QUALITIES.find(q => q.id === state.quality) || QUALITIES[1];
+const ratioText = f => f.ratio === 1 ? '1:1' : f.ratio === 4 / 5 ? '4:5' : f.ratio < 1 ? '9:16' : '16:9';
 
 function draw() {
   const vw = cam.videoWidth, vh = cam.videoHeight;
@@ -128,15 +175,25 @@ function qualityOptions() {
   return supportedQualities(caps).flatMap(q => fpsList.map(fps => ({ q, fps })));
 }
 
+function shapeFor(r) {
+  const h = r < 1 ? 22 : r === 1 ? 18 : 22 / r, w = r < 1 ? 22 * r : r === 1 ? 18 : 22;
+  return `<span class="shape" style="width:${Math.round(w)}px;height:${Math.round(h)}px"></span>`;
+}
+
 function renderControls() {
   const box = $('formats');
   if (!box.children.length) {
     for (const f of FORMATS) {
       const b = document.createElement('button');
       b.dataset.id = f.id;
-      const r = f.ratio === 1 ? '1:1' : f.ratio === 4 / 5 ? '4:5' : f.ratio < 1 ? '9:16' : '16:9';
-      b.innerHTML = `<b>${r}</b>`; b.append(f.label);
-      b.onclick = () => { if (state.recording) return; state.format = f.id; store.set('tp-format', f.id); renderControls(); b.scrollIntoView({ inline: 'center', behavior: 'smooth', block: 'nearest' }); };
+      b.setAttribute('aria-label', `${ratioText(f)} ${f.label}`);
+      b.innerHTML = `${shapeFor(f.ratio)}<span class="t"><b>${ratioText(f)}</b><small></small></span>`;
+      b.querySelector('small').textContent = f.label;
+      b.onclick = () => {
+        if (state.recording) return;
+        state.format = f.id; store.set('tp-format', f.id); renderControls();
+        b.scrollIntoView({ inline: 'center', behavior: 'smooth', block: 'nearest' });
+      };
       box.append(b);
     }
   }
@@ -144,9 +201,9 @@ function renderControls() {
     b.setAttribute('aria-pressed', b.dataset.id === state.format);
     b.disabled = state.recording;
   }
-  const label = QUALITIES.find(q => q.id === state.quality).id.replace('4k', '4K');
-  $('quality').textContent = `${label} · ${state.fps}`;
+  $('quality').textContent = `${state.quality === '4k' ? '4K' : state.quality} ${state.fps}fps`;
   $('quality').disabled = state.recording || qualityOptions().length < 2;
+  $('stage').classList.toggle('recording', state.recording);
   store.set('tp-quality', state.quality); store.set('tp-fps', state.fps);
 }
 
@@ -167,9 +224,9 @@ $('quality').onclick = async () => {
     renderControls();
     try {
       await startCamera();
-      camNote(`Could not switch quality (${e.message || e.name}). Staying on ${prev.label}.`);
+      camNote(`Couldn't switch quality (${e.message || e.name}). Staying on ${prev.label}.`);
     } catch (e2) {
-      camNote(`Could not switch quality, and the camera stopped (${e2.message || e2.name}). Tap Close and open the camera again.`);
+      camNote(`Couldn't switch quality and the camera stopped (${e2.message || e2.name}). Close the camera and open it again.`);
     }
   }
   renderControls();
@@ -178,50 +235,79 @@ $('quality').onclick = async () => {
 // ---------- open / close ----------
 export const hooks = { onOpen() {}, onClose() {}, onRecordStart() {} };
 
+const canRecord = () => typeof window.MediaRecorder === 'function' && typeof HTMLCanvasElement.prototype.captureStream === 'function';
+
+function show(screen) {
+  $('setup').style.display = screen === 'setup' ? 'flex' : 'none';
+  $('stage').style.display = screen === 'stage' ? 'block' : 'none';
+  $('done').style.display = screen === 'done' ? 'flex' : 'none';
+}
+
+async function keepAwake() {
+  try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && stream) keepAwake();   // the browser drops the lock when you switch apps
+});
+
 async function openCam() {
   if (opening) return;
   $('err').textContent = '';
-  if (!$('script').value.trim()) { $('err').textContent = 'Paste your script first.'; return; }
+  if (!script.value.trim()) { $('err').textContent = 'Paste your script first.'; show('setup'); return; }
+  if (!canRecord()) { $('err').textContent = "This browser can't record video. Open the link in Safari or Chrome."; show('setup'); return; }
   releaseTake();
   opening = true;
   try { await startCamera(); }
   catch (e) {
     if (e.name === 'AbortError') return;
-    $('err').textContent = 'Could not open the camera and microphone: ' + (e.message || e.name) + '. Allow both for this site in your browser settings, then try again.';
-    $('setup').style.display = 'flex'; $('done').style.display = 'none';
+    $('err').textContent = `Couldn't open the camera and microphone (${e.message || e.name}). Allow both for this site in your browser settings, then try again.`;
+    show('setup');
     return;
   } finally { opening = false; }
   camNote('');
   const tokens = renderText();
-  scrolling = false; showSettings(); targetY = null;
-  $('setup').style.display = 'none'; $('done').style.display = 'none'; $('stage').style.display = 'block';
+  scrolling = false; setPaused(false); showSettings(); targetY = null;
+  show('stage');
   y = startY();   // measure once the stage is visible
   drawing = true;
-  place(); $('timer').textContent = '0:00';
-  try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  place(); $('clock').textContent = '0:00';
+  $('formats').querySelector('[aria-pressed="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  keepAwake();
   hooks.onOpen(tokens);
+}
+
+function stopCountdown() {
+  if (countTimer) { clearInterval(countTimer.id); countTimer.done(false); countTimer = null; }
+  $('count').style.display = 'none';
 }
 
 function closeCam() {
   camGen++;
-  clearInterval(tick); scrolling = false; drawing = false;
+  stopCountdown();
+  clearInterval(tick); scrolling = false; drawing = false; setPaused(false);
   if (recorder && recorder.state !== 'inactive') { recorder.onstop = null; recorder.stop(); }
   recTrack?.stop(); recTrack = null;
   stream?.getTracks().forEach(t => t.stop()); stream = null;
   lock?.release?.(); lock = null;
   state.recording = false;
   $('rec').classList.remove('on'); $('timer').classList.remove('on');
+  $('rec').setAttribute('aria-label', 'Record');
+  renderControls();
   hooks.onClose();
 }
 
 $('go').onclick = openCam;
-$('close').onclick = () => { closeCam(); $('stage').style.display = 'none'; $('setup').style.display = 'flex'; };
+$('close').onclick = () => { if (state.recording) return; closeCam(); show('setup'); };
 
 $('speed').oninput = () => { state.speed = +$('speed').value; showSettings(); };
+
 function resize(d) {
   const atStart = Math.abs(y - startY()) < 1;
+  const before = $('text').offsetHeight || 1, ratio = y / before;
   state.size = Math.min(64, Math.max(18, state.size + d)); showSettings();
   if (atStart) y = startY();
+  else if (!state.manual && follower?.pos >= 0) { scrollToWord(follower.pos); y = targetY; }
+  else y = ratio * $('text').offsetHeight;
   place();
 }
 $('smaller').onclick = () => resize(-2);
@@ -231,13 +317,18 @@ $('bigger').onclick = () => resize(2);
 function countdown(n) {
   return new Promise(res => {
     const c = $('count'); c.style.display = 'flex'; c.textContent = n;
-    const id = setInterval(() => { n--; if (n <= 0) { clearInterval(id); c.style.display = 'none'; res(); } else c.textContent = n; }, 1000);
+    const id = setInterval(() => {
+      n--;
+      if (n <= 0) { clearInterval(id); countTimer = null; c.style.display = 'none'; res(true); }
+      else c.textContent = n;
+    }, 1000);
+    countTimer = { id, done: res };
   });
 }
 
 $('rec').onclick = async () => {
-  if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
-  if ($('count').style.display === 'flex' || !stream) return;
+  if (recorder && recorder.state === 'recording') { recorder.stop(); return; }   // also stops during the countdown
+  if (countTimer || !stream) return;
   const type = ['video/mp4;codecs=avc1,mp4a', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)) || '';
   ext = type.includes('webm') ? 'webm' : 'mp4';
   chunks = [];
@@ -250,40 +341,48 @@ $('rec').onclick = async () => {
   recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
   recorder.onstop = finish;
   state.recording = true; renderControls();
+  setPaused(false);
   y = startY(); targetY = null; place();
   hooks.onRecordStart();
   recorder.start(1000);              // record through the countdown so the start is never clipped
   $('rec').classList.add('on'); $('timer').classList.add('on');
-  const t0 = Date.now();
-  tick = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); $('timer').textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }, 500);
-  await countdown(3);
-  if (state.recording) scrolling = true;
+  $('rec').setAttribute('aria-label', 'Stop recording');
+  takeStart = Date.now(); takeFormat = fmt();
+  tick = setInterval(() => { $('clock').textContent = formatClock((Date.now() - takeStart) / 1000); }, 250);
+  if (await countdown(3) && state.recording) scrolling = true;
 };
 
 function finish() {
-  const size = `${view.width}x${view.height}`;
+  const secs = Math.max(1, Math.round((Date.now() - takeStart) / 1000));
+  const q = `${state.quality === '4k' ? '4K' : state.quality}`;
   blob = new Blob(chunks, { type: recorder.mimeType || 'video/' + ext });
   chunks = [];
   closeCam();
-  renderControls();
   releaseTake(false);
   playUrl = URL.createObjectURL(blob);
   $('play').src = playUrl;
-  $('info').textContent = `${size} · ${(blob.size / 1e6).toFixed(1)} MB · .${ext}`;
-  $('stage').style.display = 'none'; $('done').style.display = 'flex';
+  const len = secs < 60 ? `${secs} second${secs === 1 ? '' : 's'}` : formatClock(secs);
+  $('info').textContent = `${len}, ${ratioText(takeFormat)} for ${takeFormat.label}, ${q}`;
+  show('done');
 }
 
 // ---------- follow my voice ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let voiceOn = store.get('tp-voice', '0') === '1' && !!SR;
-let follower = null, tracker = null, recog = null, listening = false, restartTimer;
+let follower = null, tracker = null, recog = null, listening = false, restartTimer, heardTimer, marked = -1;
 
+// Only touch the spans whose state changed since the last update.
 function markWords(pos) {
-  for (const w of $('text').querySelectorAll('.w')) {
-    const i = +w.dataset.i;
-    w.classList.toggle('said', i < pos);
-    w.classList.toggle('now', i === pos);
-  }
+  const from = Math.max(0, Math.min(pos, marked) - 1), to = Math.min(spans.length - 1, Math.max(pos, marked) + 1);
+  if (pos < 0 || marked < 0) spans.forEach((w, i) => { w.classList.toggle('said', i < pos); w.classList.toggle('now', i === pos); });
+  else for (let i = from; i <= to; i++) { spans[i].classList.toggle('said', i < pos); spans[i].classList.toggle('now', i === pos); }
+  marked = pos;
+}
+
+function heard() {
+  $('following').classList.add('heard');
+  clearTimeout(heardTimer);
+  heardTimer = setTimeout(() => $('following').classList.remove('heard'), 300);
 }
 
 function listen() {
@@ -299,6 +398,7 @@ function listen() {
     if (recog !== r) return;   // late results from a recognizer we already replaced
     const before = follower.pos, pos = tracker.update(Array.from(e.results, res => res[0].transcript));
     if (pos !== before) { markWords(pos); scrollToWord(pos); }
+    heard();
     $('voicenote').textContent = '';
   };
   r.onerror = e => {
@@ -357,7 +457,9 @@ hooks.onRecordStart = () => {
   if (listening) { stopListening(); listening = true; listen(); }   // drop the rehearsal transcript
 };
 
+// ---------- take screen ----------
 $('save').onclick = async () => {
+  if (!blob) return;
   const name = 'prompty-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.' + ext;
   const file = new File([blob], name, { type: blob.type });
   if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
@@ -372,5 +474,7 @@ function releaseTake(dropBlob = true) {
   if (dropBlob) blob = null;
 }
 $('again').onclick = openCam;
+$('edit').onclick = () => { releaseTake(); show('setup'); script.focus(); };
 
 showSettings();
+updateSetup();

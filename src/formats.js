@@ -1,10 +1,10 @@
 // Video formats and camera quality math. Pure functions, no DOM.
 
 export const FORMATS = [
-  { id: 'vertical', label: 'Reels · TikTok · Shorts', ratio: 9 / 16 },
+  { id: 'vertical', label: 'TikTok, Reels, Shorts', ratio: 9 / 16 },
   { id: 'youtube', label: 'YouTube', ratio: 16 / 9 },
-  { id: 'square', label: 'Square', ratio: 1 },
-  { id: 'feed', label: 'Feed', ratio: 4 / 5 },
+  { id: 'square', label: 'Square post', ratio: 1 },
+  { id: 'feed', label: 'Instagram feed', ratio: 4 / 5 },
 ];
 
 export const QUALITIES = [
