@@ -139,21 +139,39 @@ const ratioText = f => f.ratio === 1 ? '1:1' : f.ratio === 4 / 5 ? '4:5' : f.rat
 // iPhone pauses the camera's <video> when something else takes the audio (voice follow
 // starting or restarting, a call, Siri). Drawing a paused video records a frozen picture while
 // the sound carries on, so resume it straight away and keep an eye on it.
-cam.addEventListener('pause', () => { if (stream) cam.play().catch(() => {}); });
-let lastFrameTime = -1, stalledSince = 0;
+cam.addEventListener('pause', () => { if (stream) { logTake('camera feed paused (resumed it)', true); cam.play().catch(() => {}); } });
+let lastFrameTime = -1, stalledSince = 0, stallLogged = false, noPicture = false;
 function watchCamera() {
   const now = performance.now();
   if (cam.paused) cam.play().catch(() => {});
-  if (cam.currentTime !== lastFrameTime) { lastFrameTime = cam.currentTime; stalledSince = now; return; }
-  if (state.recording && now - stalledSince > 1500 && !$('camnote').textContent) {
-    camNote('The camera picture stopped moving. If it doesn\'t come back, stop and record again.');
+  if (cam.currentTime !== lastFrameTime) {
+    if (stallLogged) logTake('camera picture moving again');
+    lastFrameTime = cam.currentTime; stalledSince = now; stallLogged = false; return;
   }
+  if (state.recording && now - stalledSince > 1500 && !stallLogged) {
+    stallLogged = true;
+    logTake('camera picture stopped moving', true);
+    if (!$('camnote').textContent) camNote('The camera picture stopped moving. If it doesn\'t come back, stop and record again.');
+  }
+}
+
+// What happened to the picture during a take. If anything went wrong, the take screen says
+// when and why, so a frozen video is never a mystery.
+let takeLog = [], takeTrouble = false;
+function logTake(what, trouble = false) {
+  if (!state.recording) return;
+  takeLog.push(`${formatClock((Date.now() - takeStart) / 1000)} ${what}`);
+  if (trouble) takeTrouble = true;
 }
 
 function draw() {
   if (stream) watchCamera();
   const vw = cam.videoWidth, vh = cam.videoHeight;
-  if (!vw || cam.readyState < 2) return;
+  if (!vw || cam.readyState < 2) {
+    if (!noPicture) { noPicture = true; logTake('camera has no picture', true); }
+    return;
+  }
+  if (noPicture) { noPicture = false; logTake('camera picture back'); }
   const c = cropRect(vw, vh, fmt().ratio);
   if (!state.recording) {   // never resize the canvas mid-recording
     const o = outputSize(qual().short, fmt().ratio, c.sw, c.sh);
@@ -178,9 +196,14 @@ async function startCamera() {
   });
   if (gen !== camGen) { s.getTracks().forEach(t => t.stop()); throw SUPERSEDED; }
   stream = s;
-  stream.getVideoTracks()[0]?.addEventListener('ended', () => {
-    if (stream === s) camNote('The camera stopped (another app may be using it). Close the camera and open it again.');
+  const camTrack = stream.getVideoTracks()[0];
+  camTrack?.addEventListener('ended', () => {
+    if (stream !== s) return;
+    logTake('camera stopped', true);
+    camNote('The camera stopped (another app may be using it). Close the camera and open it again.');
   });
+  camTrack?.addEventListener('mute', () => { if (stream === s) logTake('iPhone paused the camera', true); });
+  camTrack?.addEventListener('unmute', () => { if (stream === s) logTake('camera back'); });
   cam.srcObject = stream;
   await cam.play().catch(() => {});
   caps = stream.getVideoTracks()[0]?.getCapabilities?.() || {};
@@ -272,7 +295,7 @@ async function keepAwake() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     // Phones pause the camera in the background; finish the take rather than record a frozen picture.
-    if (recorder && recorder.state === 'recording' && !stopping) { if (countTimer) cancelTake(); else stopTake(); }
+    if (recorder && recorder.state === 'recording' && !stopping) { logTake('app went to the background', true); if (countTimer) cancelTake(); else stopTake(); }
     return;
   }
   if (stream) { keepAwake(); cam.play().catch(() => {}); }   // the browser drops the lock when you switch apps
@@ -280,6 +303,7 @@ document.addEventListener('visibilitychange', () => {
 
 async function openCam() {
   if (opening) return;
+  if (!stream && applyUpdate(true)) return;   // a newer version is out: load it first
   $('err').textContent = '';
   if (!script.value.trim()) { $('err').textContent = 'Paste your script first.'; show('setup'); return; }
   if (!canRecord()) { $('err').textContent = "This browser can't record video. Open the link in Safari or Chrome."; show('setup'); return; }
@@ -419,11 +443,15 @@ $('rec').onclick = async () => {
   // the capture once that stream is garbage-collected, which froze takes at about 10 seconds
   // while the sound kept recording.
   capture = view.captureStream(state.fps);
-  const rs = new MediaStream([capture.getVideoTracks()[0], ...stream.getAudioTracks()]);
+  const ct = capture.getVideoTracks()[0];
+  ct.addEventListener('ended', () => logTake('the recording\'s picture ended', true));
+  ct.addEventListener('mute', () => logTake('the recording\'s picture paused', true));
+  ct.addEventListener('unmute', () => logTake('the recording\'s picture back'));
+  const rs = new MediaStream([ct, ...stream.getAudioTracks()]);
   const mic = stream.getAudioTracks()[0];
   const quiet = 'Your microphone went quiet (another app or voice follow may have taken it). Check the sound before you post.';
   if (mic) {
-    mic.onmute = () => { if (state.recording) camNote(quiet); };
+    mic.onmute = () => { logTake('microphone went quiet', true); if (state.recording) camNote(quiet); };
     mic.onunmute = () => { if ($('camnote').textContent === quiet) camNote(''); };
     if (mic.muted || mic.readyState === 'ended') camNote(quiet);
   } else camNote('No microphone found, so this take will have no sound.');
@@ -431,6 +459,8 @@ $('rec').onclick = async () => {
   const me = recorder;
   recorder.ondataavailable = e => e.data.size && myChunks.push(e.data);
   recorder.onstop = () => finish(me, myChunks);
+  takeLog = []; takeTrouble = false; stallLogged = false; noPicture = false;
+  takeStart = Date.now();
   state.recording = true; renderControls();
   setPaused(false);
   y = startY(); targetY = null; place();
@@ -440,7 +470,7 @@ $('rec').onclick = async () => {
   recorder.start();
   $('rec').classList.add('on'); $('timer').classList.add('on');
   $('rec').setAttribute('aria-label', 'Stop recording');
-  takeStart = Date.now(); takeFormat = fmt();
+  takeFormat = fmt();
   tick = setInterval(() => { $('clock').textContent = formatClock((Date.now() - takeStart) / 1000); }, 250);
   if (await countdown(3) && state.recording) scrolling = true;
 };
@@ -457,6 +487,7 @@ function finish(rec, parts) {
   $('play').src = playUrl;
   const len = secs < 60 ? `${secs} second${secs === 1 ? '' : 's'}` : formatClock(secs);
   $('info').textContent = `${len}, ${ratioText(takeFormat)} for ${takeFormat.label}, ${q}`;
+  $('takelog').textContent = takeTrouble ? `Picture trouble in this take: ${takeLog.join(' · ')}` : '';
   show('done');
 }
 
@@ -498,6 +529,7 @@ function listen() {
     $('voicenote').textContent = '';
   };
   r.onerror = e => {
+    logTake(`voice follow error: ${e.error}`);
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
       $('voicenote').textContent = 'Microphone access for voice follow was blocked, so the speed slider is back.';
       setVoice(false);
@@ -518,8 +550,10 @@ function listen() {
   };
   r.onend = () => {
     if (recog !== r || !listening || !voiceOn) return;
+    logTake('voice follow restarting');
     restartTimer = setTimeout(listen, delay);   // browsers stop listening after silence; keep going
   };
+  logTake('voice follow listening');
   try { r.start(); } catch { failures++; if (failures < MAX_FAILURES) restartTimer = setTimeout(listen, 1000); else setVoice(false); }
 }
 
@@ -581,7 +615,37 @@ function releaseTake(dropBlob = true) {
   if (dropBlob) blob = null;
 }
 $('again').onclick = openCam;
-$('edit').onclick = () => { releaseTake(); show('setup'); script.focus(); };
+$('edit').onclick = () => { releaseTake(); show('setup'); applyUpdate(); script.focus(); };
+
+// ---------- updates ----------
+// Phones keep a tab open for days, so an old copy of the app can linger after a fix ships.
+// Check for a newer version on load and whenever the app comes back, and switch to it while
+// nothing is at stake (no camera open, no unsaved take). The script is kept.
+const BUILD = document.querySelector('meta[name="build"]')?.content || 'dev';
+$('build').textContent = `Version ${BUILD.slice(0, 7)}`;
+let newerBuild = null;
+const session = {
+  get(k) { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { sessionStorage.setItem(k, v); } catch {} },
+};
+async function checkForUpdate() {
+  if (BUILD === 'dev') return;
+  try {
+    const html = await (await fetch(location.pathname, { cache: 'reload' })).text();
+    const b = html.match(/<meta name="build" content="([^"]+)"/)?.[1];
+    if (b && b !== BUILD && b !== 'dev') { newerBuild = b; applyUpdate(); }
+  } catch {}
+}
+// Reloads into the newer version, once per version (a stale cache can't cause a reload loop).
+function applyUpdate(force = false) {
+  if (!newerBuild || session.get('tp-updated-to') === newerBuild) return false;
+  if (!force && (stream || blob || opening)) return false;
+  session.set('tp-updated-to', newerBuild);
+  location.reload();
+  return true;
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+checkForUpdate();
 
 showSettings();
 updateSetup();

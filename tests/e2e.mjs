@@ -270,6 +270,51 @@ async function iphoneLengthFlow() {
   await page.close();
 }
 
+async function updateFlow() {
+  // An open tab with an old version switches to the new one by itself, keeping the script,
+  // but never while the camera is open or a take is unsaved, and never in a loop.
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, permissions: ['camera', 'microphone'] });
+  const page = await ctx.newPage();
+  page.on('pageerror', e => check('no page errors', false, e.message));
+  let live = 'aaaa1111', loads = 0;
+  await page.route(u => new globalThis.URL(u).pathname === '/', async route => {
+    const res = await route.fetch();
+    if (route.request().resourceType() === 'document') loads++;
+    route.fulfill({ response: res, body: (await res.text()).replace('<meta name="build" content="dev">', `<meta name="build" content="${live}">`) });
+  });
+  await page.goto(URL);
+  await page.fill('#script', 'hello there my friends');
+  check('the version shows on the first screen', (await page.textContent('#build')) === 'Version aaaa111');
+  await page.click('#go');
+  await page.waitForSelector('#stage', { state: 'visible' });
+  live = 'bbbb2222';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await sleep(800);
+  check('no update while the camera is open', loads === 1 && await page.isVisible('#stage'), `loads=${loads}`);
+  await page.click('#close');
+  await page.click('#go');   // opening the camera takes the waiting update first
+  await page.waitForFunction(() => document.getElementById('build')?.textContent === 'Version bbbb222', null, { timeout: 5000 });
+  check('a newer version loads by itself', loads === 2, `loads=${loads}`);
+  check('the script survives the update', (await page.inputValue('#script')) === 'hello there my friends');
+  // A cache that keeps serving the old page must not cause a reload loop.
+  live = 'cccc3333';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForFunction(() => document.getElementById('build')?.textContent === 'Version cccc333', null, { timeout: 5000 });
+  const stuck = 'dddd4444';
+  await page.unroute(u => true).catch(() => {});
+  await page.route(u => new globalThis.URL(u).pathname === '/', async route => {
+    const res = await route.fetch();
+    if (route.request().resourceType() === 'document') loads++;
+    const isFetch = route.request().resourceType() === 'fetch';
+    route.fulfill({ response: res, body: (await res.text()).replace('<meta name="build" content="dev">', `<meta name="build" content="${isFetch ? stuck : 'cccc3333'}">`) });
+  });
+  const before = loads;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await sleep(2500);
+  check('a stale cache causes at most one reload', loads - before <= 1, `reloads=${loads - before}`);
+  await ctx.close();
+}
+
 async function captureGcFlow() {
   // iPhone Safari stops a canvas capture once its MediaStream is garbage-collected, which froze
   // takes at about 10 seconds while the sound kept going. The app must hold that stream for the
@@ -300,6 +345,7 @@ async function captureGcFlow() {
     await page.evaluate(() => window.__caps.at(-1).deref()?.getVideoTracks()[0]?.readyState === 'live'));
   await page.click('#rec');
   await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  check('a clean take shows no picture trouble', (await page.textContent('#takelog')) === '');
   check('the canvas capture is released after the take',
     await page.evaluate(() => window.__lastTrack.readyState === 'ended'));
   await page.close();
@@ -323,6 +369,8 @@ async function freezeFlow() {
   check('the recorded picture keeps moving after the camera was paused', moving);
   await page.click('#rec');
   await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  const log = await page.textContent('#takelog');
+  check('the take screen says the camera paused, and when', /0:0\d camera feed paused/.test(log), log);
   await page.close();
 }
 
@@ -584,6 +632,7 @@ async function bugFlow() {
 }
 
 try {
+  await updateFlow();
   await captureGcFlow();
   await freezeFlow();
   await readingFlow();

@@ -41,7 +41,9 @@ jobs:
           v=${GITHUB_SHA::8}
           sed -i "s#src/app.js\"#src/app.js?v=$v\"#" _site/index.html
           sed -i -E "s#from '(\./[a-z]+\.js)'#from '\1?v=$v'#g" _site/src/*.js
+          sed -i "s#<meta name=\"build\" content=\"dev\">#<meta name=\"build\" content=\"$v\">#" _site/index.html
           grep -q "app.js?v=$v" _site/index.html
+          grep -q "<meta name=\"build\" content=\"$v\">" _site/index.html
           touch _site/.nojekyll
       - uses: actions/configure-pages@v5
         with:

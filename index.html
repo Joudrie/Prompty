@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="build" content="dev">
 <meta name="theme-color" content="#000000">
 <meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -155,6 +156,9 @@
   #info{text-align:center;color:var(--dim);font-size:14px}
   #doneerr{text-align:center;color:#ff8a80;font-size:14px}
   #doneerr:empty{display:none}
+  #takelog{text-align:center;color:#ffb340;font-size:12px;line-height:1.4}
+  #takelog:empty{display:none}
+  #build{font-size:11px;opacity:.55}
   .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 
   @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -185,7 +189,7 @@
   </div>
   <div id="err" role="alert"></div>
   <button class="btn-cue" id="go"><svg width="22" height="22"><use href="#i-camera"/></svg>Open camera</button>
-  <p class="fine">Videos stay on your phone. No account needed.</p>
+  <p class="fine">Videos stay on your phone. No account needed.<br><span id="build"></span></p>
 </main>
 
 <div id="stage">
@@ -228,6 +232,7 @@
 <div id="done">
   <div class="take"><video id="play" playsinline controls></video></div>
   <div id="info"></div>
+  <div id="takelog" role="status"></div>
   <div id="doneerr" role="alert"></div>
   <button class="btn-cue" id="save"><svg width="20" height="20"><use href="#i-share"/></svg>Save video</button>
   <div class="pair">
