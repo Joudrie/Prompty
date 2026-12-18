@@ -45,4 +45,4 @@ Files:
 - `src/formats.js`: formats, quality options and crop math
 - `src/follow.js`: matches what you say to the script
 - `src/text.js`: word count, read time and clock text
-- `icon.svg`, `icon-*.png`, `manifest.webmanifest`: app icon and Add to Home Screen settings
+- `logo.svg`, `logo-*.png`, `manifest.webmanifest`: app icon and Add to Home Screen settings
