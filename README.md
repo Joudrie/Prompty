@@ -46,3 +46,24 @@ Files:
 - `src/follow.js`: matches what you say to the script
 - `src/text.js`: word count, read time and clock text
 - `logo.svg`, `logo-*.png`, `manifest.webmanifest`: app icon and Add to Home Screen settings
+- `src/install.js`: the Add to Home Screen button and its step-by-step guide
+
+## Reusing the Add to Home Screen button in another app
+
+`src/install.js` is one file with no dependencies. Copy it into any web app, add a button, and call it:
+
+```html
+<button id="install" hidden>Add to Home Screen</button>
+<script type="module">
+  import { addToHomeScreen } from './install.js';
+  addToHomeScreen({ button: document.getElementById('install') });
+</script>
+```
+
+The app also needs a `<link rel="apple-touch-icon">`, a web manifest, and `<meta name="apple-mobile-web-app-title">`. The helper reads the app's name and logo from those.
+
+- iPhone: shows the steps for that person's browser and iOS version. Apple gives websites no way to add themselves.
+- Android: opens the browser's own Install prompt.
+- Already on the Home Screen, or on a computer with no install prompt: the button stays hidden.
+
+Options: `name`, `accent` (colour), `icon` (image URL). When a new iOS moves the buttons, update `stepsFor()` in that file.

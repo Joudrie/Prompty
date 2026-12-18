@@ -384,6 +384,40 @@ async function joinFailureFlow() {
   await page.close();
 }
 
+async function installFlow() {
+  // On an iPhone the first screen offers "Add to Home Screen" and shows the steps for that iOS.
+  const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1';
+  let ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, userAgent: IPHONE });
+  let page = await ctx.newPage();
+  page.on('pageerror', e => check('no page errors', false, e.message));
+  await page.goto(URL);
+  check('iPhone: the Add to Home Screen button shows', await page.isVisible('#install'));
+  const fits = await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1 && document.getElementById('go').getBoundingClientRect().bottom < innerHeight);
+  check('iPhone: the first screen still fits without scrolling', fits);
+  await page.click('#install');
+  const steps = await page.$$eval('.a2hs-steps li', els => els.map(e => e.textContent));
+  check('iPhone: the steps for iOS 27 are shown', steps.length === 5 && /three lines/.test(steps[0]) && /View More/.test(steps[2]) && /Add to Home Screen/.test(steps[3]), steps.join(' | '));
+  check('iPhone: the sheet names the app and shows its logo', /Add Prompty to your Home Screen/.test(await page.textContent('#a2hs-title')) && await page.$eval('.a2hs-head img', i => i.naturalWidth > 0));
+  if (process.env.SHOTS) { await sleep(500); await page.screenshot({ path: process.env.SHOTS + '/install-sheet.png' }); }
+  await page.click('.a2hs-done');
+  check('iPhone: Got it closes the sheet', (await page.$('.a2hs-back')) === null);
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/install-button.png' });
+  await ctx.close();
+
+  // Already on the Home Screen: nothing to offer.
+  ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, userAgent: IPHONE });
+  page = await ctx.newPage();
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true }));
+  await page.goto(URL);
+  check('opened from the Home Screen: the button is hidden', await page.isHidden('#install'));
+  await ctx.close();
+
+  // A computer with no install prompt: hidden too.
+  page = await newPage();
+  check('computer: the button is hidden', await page.isHidden('#install'));
+  await page.close();
+}
+
 async function freezeFlow() {
   // iPhone pauses the camera's <video> when something else takes the audio (e.g. voice follow
   // restarting). The picture must keep moving: the app resumes the camera at once.
@@ -665,6 +699,7 @@ async function bugFlow() {
 }
 
 try {
+  await installFlow();
   await updateFlow();
   await captureGcFlow();
   await freezeFlow();

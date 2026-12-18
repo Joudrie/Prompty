@@ -2,6 +2,7 @@ import { FORMATS, QUALITIES, cropRect, outputSize, supportedQualities, supportsF
 import { tokenize, createFollower, createTranscriptTracker } from './follow.js';
 import { scriptStats, formatClock } from './text.js';
 import { remuxToMp4, repairPieces, MEDIABUNNY } from './remux.js';
+import { addToHomeScreen } from './install.js';
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -671,6 +672,8 @@ function applyUpdate(force = false) {
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 checkForUpdate();
+
+addToHomeScreen({ button: $('install') });
 
 showSettings();
 updateSetup();

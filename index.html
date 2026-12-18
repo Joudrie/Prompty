@@ -56,6 +56,8 @@
   #err{color:#ff8a80;font-size:14px}
   #err:empty{display:none}
   .fine{margin:0;text-align:center;color:var(--faint);font-size:13px}
+  .install{display:flex;align-items:center;justify-content:center;gap:8px;height:44px;margin:-4px auto;padding:0 16px;border-radius:999px;color:var(--dim);font-size:15px;font-weight:500}
+  .install:active{background:#1c1c1e}
 
   /* ---------- Camera screen ---------- */
   #stage{position:fixed;inset:0;display:none;background:var(--black);overflow:hidden;user-select:none;-webkit-user-select:none}
@@ -189,6 +191,7 @@
   </div>
   <div id="err" role="alert"></div>
   <button class="btn-cue" id="go"><svg width="22" height="22"><use href="#i-camera"/></svg>Open camera</button>
+  <button class="install" id="install" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8.5v7M8.5 12h7"/></svg>Add to Home Screen</button>
   <p class="fine">Videos stay on your phone. No account needed.<br><span id="build"></span></p>
 </main>
 
