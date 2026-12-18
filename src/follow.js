@@ -1,7 +1,8 @@
 // Matches what the speaker says against the script, karaoke style. Pure functions, no DOM.
 
+// Lowercase, accents dropped (so "café" and "cafe" match however they were typed), letters and digits only.
 export function normalize(word) {
-  return word.toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]/gu, '');
+  return word.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]/gu, '');
 }
 
 export function tokenize(script) {
@@ -14,7 +15,7 @@ const words = s => s.split(/\s+/).map(normalize).filter(Boolean);
 // feed() takes only NEW spoken words (see createTranscriptTracker). pos only moves forward:
 // within `lookahead` words for a single word, or anywhere ahead when the last three spoken
 // words match three script words in a row (re-sync after dropped or skipped speech).
-export function createFollower(tokens, { lookahead = 12 } = {}) {
+export function createFollower(tokens, { lookahead = 12, resyncReach = 60 } = {}) {
   let pos = -1, recent = [];
   const real = tokens.map((t, i) => i).filter(i => tokens[i].norm);   // indexes of non-punctuation tokens
 
@@ -39,6 +40,7 @@ export function createFollower(tokens, { lookahead = 12 } = {}) {
     for (let r = 2; r < real.length; r++) {
       const j = real[r];
       if (j <= pos) continue;
+      if (j > pos + resyncReach) break;   // a common phrase far ahead is more likely an ad-lib
       if (recent.every((w, k) => tokens[real[r - 2 + k]].norm === w)) return j;
     }
     return -1;
@@ -66,9 +68,13 @@ export function createTranscriptTracker(follower) {
   let seen = [];
   return {
     update(results) {
+      let prev = [];
       results.forEach((text, i) => {
         const ws = words(text), had = seen[i] || (seen[i] = []);
-        ws.forEach((w, k) => { if (had[k] !== w) { had[k] = w; follower.feed(w); } });
+        // Some recognizers (Android) repeat the earlier result at the start of the next one.
+        const skip = prev.length && prev.every((w, k) => ws[k] === w) ? prev.length : 0;
+        ws.forEach((w, k) => { if (k >= skip && had[k] !== w) { had[k] = w; follower.feed(w); } });
+        prev = ws;
       });
       return follower.pos;
     },

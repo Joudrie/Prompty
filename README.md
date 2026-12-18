@@ -13,13 +13,13 @@ A free teleprompter for content creators. No account, no subscription, nothing u
 
 ## Put it online for free (GitHub Pages)
 
-The camera only works on an `https://` page, and GitHub Pages gives you one for free:
+The camera only works on an `https://` page, and GitHub Pages gives you one for free. This repo already deploys itself:
 
-1. On GitHub, open the repo → **Settings** → **Pages**.
-2. Under **Build and deployment**, choose **Deploy from a branch**, pick the branch, folder **/ (root)**, and **Save**.
-3. After a minute the page is live at `https://<your-username>.github.io/Prompty/`. Open it on your phone. On iPhone you can tap Share → **Add to Home Screen** so it opens like an app.
+1. On GitHub, open the repo, then **Settings** → **Pages**.
+2. Under **Build and deployment** → **Source**, choose **GitHub Actions** (one time only).
+3. Every push to `main` runs the tests and publishes the site at `https://<owner>.github.io/Prompty/` within a minute or two.
 
-Any static host works too (Netlify, Cloudflare Pages, Vercel): there is no build step, just upload the folder.
+Open it on your phone. On iPhone, tap Share → **Add to Home Screen** and it opens like an app, with its own icon.
 
 ## About voice follow
 
@@ -27,7 +27,7 @@ Voice follow uses the speech recognition built into your browser, so it's free, 
 
 On some phones, listening and recording the microphone at the same time can be unreliable: the highlight may stop moving, or the take's sound may go quiet. Prompty shows a warning if the microphone goes quiet during a take. Android may also play a short beep each time voice follow restarts after a pause, and that beep can end up in the video. If either happens, switch voice follow off and use the speed bar. Manual mode always works.
 
-Pick your format and hold the phone the way you'll film before you hit record. Rotating the phone mid-take keeps the video's size but stretches the picture.
+Pick your format and hold the phone the way you'll film before you hit record. Rotating the phone mid-take keeps the video's shape and size, but the picture can turn soft.
 
 ## Develop
 

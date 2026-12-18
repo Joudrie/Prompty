@@ -1,0 +1,11 @@
+./.git
+.github
+.gitignore
+.siteignore
+.superpowers
+docs
+tests
+node_modules
+package.json
+package-lock.json
+README.md

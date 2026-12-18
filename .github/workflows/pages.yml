@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   test:
@@ -36,8 +36,12 @@ jobs:
       - name: Collect site files
         run: |
           mkdir _site
-          cp index.html manifest.webmanifest icon.svg icon-*.png _site/
-          cp -r src _site/
+          tar --exclude-from=.siteignore --exclude=./_site -cf - . | tar -xf - -C _site
+          # Stamp the scripts with this commit so a phone never mixes an old file with a new one.
+          v=${GITHUB_SHA::8}
+          sed -i "s#src/app.js\"#src/app.js?v=$v\"#" _site/index.html
+          sed -i -E "s#from '(\./[a-z]+\.js)'#from '\1?v=$v'#g" _site/src/*.js
+          grep -q "app.js?v=$v" _site/index.html
           touch _site/.nojekyll
       - uses: actions/configure-pages@v5
         with:

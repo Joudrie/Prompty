@@ -153,6 +153,7 @@ async function voiceFlow() {
   check('late results from the rehearsal are ignored', (await nowIndex(page)) === null, `now=${await nowIndex(page)}`);
   await page.evaluate(() => window.__say('hello'));
   check('follow works while recording', (await nowIndex(page)) === '0');
+  await sleep(3200);   // past the 3-2-1 (a tap during it cancels the take)
   await page.click('#rec');
   await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
   check('recognizer stops when the camera closes', await page.evaluate(() => window.__sr.every(r => !r.running)));
@@ -314,7 +315,7 @@ async function polishFlow() {
   const endGap = await centerGap(page, '#text .w:last-child');
   check('manual scroll stops with the last word on the reading line', endGap > -4, `last word ${endGap}px above the line`);
 
-  // Stopping during the countdown leaves a clean slate for the next take.
+  // Tapping record during the 3-2-1 cancels the take and stays on the camera.
   await page.click('#rec');
   await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
   await page.click('#again');
@@ -322,13 +323,14 @@ async function polishFlow() {
   await page.click('#rec');
   await sleep(500);
   await page.click('#rec');
-  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
-  await page.click('#again');
-  await page.waitForSelector('#stage', { state: 'visible' });
-  check('countdown is gone after stopping during it', !(await page.isVisible('#count')));
+  await sleep(400);
+  check('tapping during the countdown stays on the camera', (await page.isVisible('#stage')) && !(await page.isVisible('#done')));
+  check('countdown is gone after cancelling it', !(await page.isVisible('#count')));
+  check('cancelled take is not recording', await page.evaluate(() => !document.getElementById('rec').classList.contains('on')));
   await page.click('#rec');
   await sleep(300);
   check('record works right after a stop during the countdown', await page.evaluate(() => document.getElementById('rec').classList.contains('on')));
+  await sleep(3300);
   await page.click('#rec');
   await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
   await page.close();
@@ -374,7 +376,104 @@ async function polishFlow() {
   await page.close();
 }
 
+async function bugFlow() {
+  // Double-tapping Stop keeps the take intact.
+  let page = await newPage();
+  await openWith(page, 'hello there my friends');
+  await page.click('#rec');
+  await sleep(4500);
+  await page.evaluate(() => { const r = document.getElementById('rec'); r.click(); r.click(); });
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  const ok = await page.waitForFunction(() => document.getElementById('play').duration > 3, null, { timeout: 8000 }).then(() => true, () => false);
+  check('double-tapping Stop keeps the whole take', ok);
+  await page.close();
+
+  // Bad saved settings don't break the app.
+  page = await newPage(() => {
+    if (!sessionStorage.getItem('seeded')) {
+      sessionStorage.setItem('seeded', '1');
+      Object.entries({ 'tp-fps': 'abc', 'tp-size': 'big', 'tp-speed': 'x', 'tp-quality': '8k', 'tp-format': 'old' }).forEach(([k, v]) => localStorage.setItem(k, v));
+    }
+  });
+  await openWith(page, 'hello there');
+  await sleep(500);
+  check('bad saved settings still open the camera', await page.isVisible('#stage'));
+  check('bad saved settings fall back to a real format', (await page.locator('#formats [aria-pressed="true"]').count()) === 1);
+  check('bad saved settings fall back to 30fps', ((await page.textContent('#quality')) || '').includes('30fps'));
+  await page.close();
+
+  // Record again keeps the last take if the camera can't reopen.
+  page = await newPage(() => {
+    const md = navigator.mediaDevices, gum = md.getUserMedia.bind(md);
+    let n = 0;
+    md.getUserMedia = c => (++n === 2 ? Promise.reject(new DOMException('Camera in use', 'NotReadableError')) : gum(c));
+  });
+  await openWith(page, 'hello there');
+  await recordFor(page, 4000);
+  await page.click('#again');
+  await sleep(800);
+  check('record again failing keeps the take on screen', (await page.isVisible('#done')) && !!(await page.getAttribute('#play', 'src')));
+  check('record again failing says why', ((await page.textContent('#doneerr')) || '').includes('Camera in use'));
+  await page.close();
+
+  // A recognizer error that keeps coming back turns voice off and says so.
+  page = await newPage(() => {
+    window.__sr = [];
+    window.SpeechRecognition = class {
+      constructor() { window.__sr.push(this); }
+      start() { setTimeout(() => { this.onerror?.({ error: 'audio-capture' }); this.onend?.(); }, 10); }
+      stop() {} abort() {}
+    };
+  });
+  await openWith(page, 'hello there');
+  if ((await page.getAttribute('#voice', 'aria-checked')) !== 'true') await page.click('#voice');
+  await sleep(9000);
+  const n = await page.evaluate(() => window.__sr.length);
+  check('a failing recognizer is not restarted endlessly', n <= 6, `${n} restarts`);
+  check('a failing recognizer turns voice off', (await page.getAttribute('#voice', 'aria-checked')) === 'false' && await page.isVisible('#speed'));
+  check('a failing recognizer explains itself', ((await page.textContent('#voicenote')) || '').toLowerCase().includes('microphone'));
+  await page.close();
+
+  // Camera taken by another app mid-take: warn instead of recording a frozen picture.
+  page = await newPage(INSTRUMENT);
+  await openWith(page, 'hello there');
+  await sleep(300);
+  await page.click('#rec');
+  await sleep(500);
+  await page.evaluate(() => { const t = window.__streams.at(-1).getVideoTracks()[0]; t.stop(); t.dispatchEvent(new Event('ended')); });
+  check('camera lost mid-take is reported', ((await page.textContent('#camnote')) || '').toLowerCase().includes('camera'));
+  await page.close();
+
+  // Mic already muted when the take starts.
+  page = await newPage(INSTRUMENT);
+  await openWith(page, 'hello there');
+  await sleep(300);
+  await page.evaluate(() => Object.defineProperty(window.__streams.at(-1).getAudioTracks()[0], 'muted', { value: true }));
+  await page.click('#rec');
+  await sleep(300);
+  check('mic already muted at the start is reported', ((await page.textContent('#camnote')) || '').toLowerCase().includes('microphone'));
+  await page.close();
+
+  // Leaving the app mid-take finishes the take instead of recording a frozen picture.
+  page = await newPage();
+  await openWith(page, 'hello there');
+  await page.click('#rec');
+  await sleep(4000);
+  await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  check('leaving the app mid-take saves what was recorded', await page.waitForSelector('#done', { state: 'visible', timeout: 8000 }).then(() => true, () => false));
+  await page.close();
+
+  // The camera itself refusing with AbortError still shows a message.
+  page = await newPage(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Starting videoinput failed', 'AbortError')); });
+  await page.fill('#script', 'hello');
+  await page.click('#go');
+  await sleep(500);
+  check('a camera AbortError is explained', ((await page.textContent('#err')) || '').includes('Starting videoinput failed'));
+  await page.close();
+}
+
 try {
+  await bugFlow();
   await iphoneLengthFlow();
   await polishFlow();
   await manualFlow();

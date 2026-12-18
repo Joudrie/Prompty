@@ -147,6 +147,7 @@ function draw() {
 }
 
 const camNote = msg => { $('camnote').textContent = msg; };
+const SUPERSEDED = new Error('superseded');   // the camera was closed or reopened while this request was pending
 
 // Opens the camera at the current quality. A request that finishes after the camera was
 // closed or reopened is stopped at once, so nothing is left running.
@@ -159,8 +160,11 @@ async function startCamera() {
     video: { facingMode: 'user', width: { ideal: Math.round(short * 16 / 9) }, height: { ideal: short }, frameRate: { ideal: state.fps } },
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true },
   });
-  if (gen !== camGen) { s.getTracks().forEach(t => t.stop()); throw new DOMException('Superseded', 'AbortError'); }
+  if (gen !== camGen) { s.getTracks().forEach(t => t.stop()); throw SUPERSEDED; }
   stream = s;
+  stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+    if (stream === s) camNote('The camera stopped (another app may be using it). Close the camera and open it again.');
+  });
   cam.srcObject = stream;
   await cam.play().catch(() => {});
   caps = stream.getVideoTracks()[0]?.getCapabilities?.() || {};
@@ -219,7 +223,7 @@ $('quality').onclick = async () => {
   camNote('');
   try { await startCamera(); }
   catch (e) {
-    if (e.name === 'AbortError') return;
+    if (e === SUPERSEDED) return;
     state.quality = prev.q; state.fps = prev.fps;
     renderControls();
     try {
@@ -244,10 +248,18 @@ function show(screen) {
 }
 
 async function keepAwake() {
-  try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  try {
+    const l = await navigator.wakeLock?.request('screen');
+    if (stream) { lock?.release?.(); lock = l; } else l?.release?.();   // closed while waiting
+  } catch {}
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && stream) keepAwake();   // the browser drops the lock when you switch apps
+  if (document.visibilityState === 'hidden') {
+    // Phones pause the camera in the background; finish the take rather than record a frozen picture.
+    if (recorder && recorder.state === 'recording' && !stopping) { if (countTimer) cancelTake(); else stopTake(); }
+    return;
+  }
+  if (stream) { keepAwake(); cam.play().catch(() => {}); }   // the browser drops the lock when you switch apps
 });
 
 async function openCam() {
@@ -255,15 +267,19 @@ async function openCam() {
   $('err').textContent = '';
   if (!script.value.trim()) { $('err').textContent = 'Paste your script first.'; show('setup'); return; }
   if (!canRecord()) { $('err').textContent = "This browser can't record video. Open the link in Safari or Chrome."; show('setup'); return; }
-  releaseTake();
+  const fromTake = $('done').style.display === 'flex';
+  $('doneerr').textContent = '';
   opening = true;
   try { await startCamera(); }
   catch (e) {
-    if (e.name === 'AbortError') return;
-    $('err').textContent = `Couldn't open the camera and microphone (${e.message || e.name}). Allow both for this site in your browser settings, then try again.`;
+    if (e === SUPERSEDED) return;
+    const msg = `Couldn't open the camera and microphone (${e.message || e.name}). Allow both for this site in your browser settings, then try again.`;
+    if (fromTake) { $('doneerr').textContent = msg; return; }   // keep the last take so it can still be saved
+    $('err').textContent = msg;
     show('setup');
     return;
   } finally { opening = false; }
+  releaseTake();
   camNote('');
   const tokens = renderText();
   scrolling = false; setPaused(false); showSettings(); targetY = null;
@@ -283,6 +299,7 @@ function stopCountdown() {
 
 function closeCam() {
   camGen++;
+  stopping = false;
   stopCountdown();
   clearInterval(tick); scrolling = false; drawing = false; setPaused(false);
   if (recorder && recorder.state !== 'inactive') { recorder.onstop = null; recorder.stop(); }
@@ -326,20 +343,54 @@ function countdown(n) {
   });
 }
 
+let stopping = false;
+
+function stopTake() {
+  if (stopping || !recorder || recorder.state !== 'recording') return;
+  stopping = true;
+  recorder.stop();   // finish() runs when the last data arrives
+}
+
+// A tap during the 3-2-1 calls the take off and stays on the camera.
+function cancelTake() {
+  const r = recorder;
+  r.onstop = null; r.ondataavailable = null;
+  try { r.stop(); } catch {}
+  stopCountdown();
+  clearInterval(tick);
+  recTrack?.stop(); recTrack = null;
+  state.recording = false; scrolling = false;
+  $('rec').classList.remove('on'); $('timer').classList.remove('on');
+  $('rec').setAttribute('aria-label', 'Record');
+  $('clock').textContent = '0:00';
+  y = startY(); place();
+  renderControls();
+}
+
 $('rec').onclick = async () => {
-  if (recorder && recorder.state === 'recording') { recorder.stop(); return; }   // also stops during the countdown
+  if (stopping) return;
+  if (countTimer && recorder?.state === 'recording') { cancelTake(); return; }
+  if (recorder && recorder.state === 'recording') { stopTake(); return; }
   if (countTimer || !stream) return;
-  const type = ['video/mp4;codecs=avc1,mp4a', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+  // H.264 MP4 first: it plays in Photos, QuickTime and every upload tool.
+  const type = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=avc1,opus', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm']
+    .find(t => MediaRecorder.isTypeSupported(t)) || '';
   ext = type.includes('webm') ? 'webm' : 'mp4';
-  chunks = [];
+  const myChunks = chunks = [];
   draw();
   recTrack = view.captureStream(state.fps).getVideoTracks()[0];
   const rs = new MediaStream([recTrack, ...stream.getAudioTracks()]);
   const mic = stream.getAudioTracks()[0];
-  if (mic) mic.onmute = () => { if (state.recording) camNote('Your microphone went quiet during this take (another app or voice follow may have taken it). Check the sound before you post.'); };
+  const quiet = 'Your microphone went quiet (another app or voice follow may have taken it). Check the sound before you post.';
+  if (mic) {
+    mic.onmute = () => { if (state.recording) camNote(quiet); };
+    mic.onunmute = () => { if ($('camnote').textContent === quiet) camNote(''); };
+    if (mic.muted || mic.readyState === 'ended') camNote(quiet);
+  } else camNote('No microphone found, so this take will have no sound.');
   recorder = new MediaRecorder(rs, { mimeType: type || undefined, videoBitsPerSecond: state.quality === '4k' ? 20e6 : 8e6, audioBitsPerSecond: 192e3 });
-  recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
-  recorder.onstop = finish;
+  const me = recorder;
+  recorder.ondataavailable = e => e.data.size && myChunks.push(e.data);
+  recorder.onstop = () => finish(me, myChunks);
   state.recording = true; renderControls();
   setPaused(false);
   y = startY(); targetY = null; place();
@@ -354,10 +405,11 @@ $('rec').onclick = async () => {
   if (await countdown(3) && state.recording) scrolling = true;
 };
 
-function finish() {
+function finish(rec, parts) {
+  stopping = false;
   const secs = Math.max(1, Math.round((Date.now() - takeStart) / 1000));
   const q = `${state.quality === '4k' ? '4K' : state.quality}`;
-  blob = new Blob(chunks, { type: recorder.mimeType || 'video/' + ext });
+  blob = new Blob(parts, { type: rec.mimeType || 'video/' + ext });
   chunks = [];
   closeCam();
   releaseTake(false);
@@ -371,7 +423,8 @@ function finish() {
 // ---------- follow my voice ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let voiceOn = store.get('tp-voice', '0') === '1' && !!SR;
-let follower = null, tracker = null, recog = null, listening = false, restartTimer, heardTimer, marked = -1;
+let follower = null, tracker = null, recog = null, listening = false, restartTimer, heardTimer, marked = -1, failures = 0;
+const MAX_FAILURES = 4;
 
 // Only touch the spans whose state changed since the last update.
 function markWords(pos) {
@@ -398,6 +451,7 @@ function listen() {
   let delay = 250;
   r.onresult = e => {
     if (recog !== r) return;   // late results from a recognizer we already replaced
+    failures = 0;
     const before = follower.pos, pos = tracker.update(Array.from(e.results, res => res[0].transcript));
     if (pos !== before) { markWords(pos); scrollToWord(pos); }
     heard();
@@ -407,16 +461,26 @@ function listen() {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
       $('voicenote').textContent = 'Microphone access for voice follow was blocked, so the speed slider is back.';
       setVoice(false);
-    } else if (e.error === 'network') {
-      $('voicenote').textContent = 'Voice follow needs an internet connection. Retrying…';
-      delay = 2000;
+    } else if (e.error === 'language-not-supported') {
+      $('voicenote').textContent = `Voice follow doesn't support ${r.lang} in this browser, so the speed slider is back.`;
+      setVoice(false);
+    } else if (e.error === 'network' || e.error === 'audio-capture') {
+      // Back off, and give up after a few tries in a row with nothing heard.
+      delay = [1000, 2000, 5000][Math.min(failures, 2)];
+      failures++;
+      if (failures >= MAX_FAILURES) {
+        $('voicenote').textContent = e.error === 'network'
+          ? 'Voice follow needs an internet connection, so the speed slider is back.'
+          : "Voice follow can't use the microphone (another app may have it), so the speed slider is back.";
+        setVoice(false);
+      } else $('voicenote').textContent = e.error === 'network' ? 'Voice follow needs an internet connection. Retrying…' : 'Waiting for the microphone…';
     }
   };
   r.onend = () => {
     if (recog !== r || !listening || !voiceOn) return;
     restartTimer = setTimeout(listen, delay);   // browsers stop listening after silence; keep going
   };
-  try { r.start(); } catch { restartTimer = setTimeout(listen, 1000); }
+  try { r.start(); } catch { failures++; if (failures < MAX_FAILURES) restartTimer = setTimeout(listen, 1000); else setVoice(false); }
 }
 
 function stopListening() {
@@ -428,6 +492,7 @@ function stopListening() {
 
 function setVoice(on) {
   voiceOn = on && !!SR;
+  if (voiceOn) failures = 0;
   store.set('tp-voice', voiceOn ? '1' : '0');
   $('voice').setAttribute('aria-checked', voiceOn);
   setManual(!voiceOn);

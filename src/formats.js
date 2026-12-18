@@ -35,7 +35,8 @@ export function supportedQualities(caps = {}) {
   const w = caps.width?.max, h = caps.height?.max;
   if (!w || !h) return ['720p', '1080p'];
   const long = Math.max(w, h);
-  return QUALITIES.filter(q => long >= q.short * 16 / 9 * 0.95).map(q => q.id);
+  const ok = QUALITIES.filter(q => long >= q.short * 16 / 9 * 0.95).map(q => q.id);
+  return ok.length ? ok : ['720p'];   // low-resolution cameras: record what they have
 }
 
 export function supportsFps(caps = {}, fps) {

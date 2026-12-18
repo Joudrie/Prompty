@@ -38,3 +38,7 @@ test('supportsFps follows camera capabilities', () => {
   assert.equal(supportsFps({}, 60), false);
   assert.equal(supportsFps({}, 30), true);
 });
+
+test('a low-resolution camera still gets 720p', () => {
+  assert.deepEqual(supportedQualities({ width: { max: 640 }, height: { max: 480 } }), ['720p']);
+});

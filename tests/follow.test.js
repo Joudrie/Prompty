@@ -130,3 +130,24 @@ test('re-syncs when three spoken words in a row match far ahead', () => {
   f.feed('word23');
   assert.equal(f.pos, 23);
 });
+
+test('re-sync does not leap more than 60 words on an ad-libbed phrase', () => {
+  const ws = Array.from({ length: 91 }, (_, i) => 'w' + i);
+  ws.splice(84, 3, 'you', 'know', 'what');
+  const f = follow(ws.join(' '));
+  f.feed('w0 w1 w2');
+  assert.equal(f.feed('welcome back everyone you know what'), 2);
+});
+
+test('accented words match however the text was encoded', () => {
+  const decomposed = 'Le café est fermé'.normalize('NFD');
+  const f = follow(decomposed);
+  assert.equal(f.feed('le café est fermé'.normalize('NFC')), 3);
+  assert.equal(normalize('Café'), normalize('cafe'));
+});
+
+test('tracker skips text a result repeats from the result before it', () => {
+  const t = createTranscriptTracker(follow('so today I want to talk about why today matters'));
+  assert.equal(t.update(['so today I want']), 3);
+  assert.equal(t.update(['so today I want', 'so today I want to talk']), 5);
+});

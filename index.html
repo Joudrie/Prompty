@@ -47,6 +47,7 @@
   .editor:focus-within{border-color:#3a3a3e}
   textarea{flex:1;width:100%;border:0;background:none;color:var(--text);font:400 18px/1.5 var(--ui);padding:18px 18px 8px;resize:none;outline:none}
   textarea::placeholder{color:var(--faint)}
+  textarea:focus-visible{outline:none}
   .editor-bar{display:flex;align-items:center;gap:8px;padding:8px 10px 10px 18px;min-height:48px}
   #stats{flex:1;color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
   .chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:999px;background:#2c2c2e;font-size:14px;font-weight:500}
@@ -150,6 +151,8 @@
   .take{flex:1;min-height:0;display:grid;place-items:center}
   #play{max-width:100%;max-height:100%;border-radius:18px;background:#111}
   #info{text-align:center;color:var(--dim);font-size:14px}
+  #doneerr{text-align:center;color:#ff8a80;font-size:14px}
+  #doneerr:empty{display:none}
   .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 
   @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -171,7 +174,7 @@
   <div class="brand"><h1>Prompty</h1></div>
   <p class="lede">A free teleprompter. Your script rolls over the camera, follows your voice, and never shows up in the video.</p>
   <div class="editor">
-    <textarea id="script" placeholder="Paste or type your script" aria-label="Script"></textarea>
+    <textarea id="script" dir="auto" placeholder="Paste or type your script" aria-label="Script"></textarea>
     <div class="editor-bar">
       <span id="stats" aria-live="polite"></span>
       <button class="chip" id="clear" hidden>Clear</button>
@@ -205,7 +208,7 @@
       <div class="notes"><div id="voicenote"></div><div id="camnote" role="alert"></div></div>
     </div>
     <div id="prompt" aria-label="Script. Tap to pause or resume.">
-      <div id="col"><div id="line"></div><div id="text"></div></div>
+      <div id="col"><div id="line"></div><div id="text" dir="auto"></div></div>
       <div id="paused" class="glass" hidden><svg width="14" height="14"><use href="#i-pause"/></svg>Paused, tap to resume</div>
     </div>
     <div id="bottom">
@@ -223,6 +226,7 @@
 <div id="done">
   <div class="take"><video id="play" playsinline controls></video></div>
   <div id="info"></div>
+  <div id="doneerr" role="alert"></div>
   <button class="btn-cue" id="save"><svg width="20" height="20"><use href="#i-share"/></svg>Save video</button>
   <div class="pair">
     <button class="btn-soft" id="again">Record again</button>
