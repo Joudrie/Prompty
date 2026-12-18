@@ -1,7 +1,7 @@
 import { FORMATS, QUALITIES, cropRect, outputSize, supportedQualities, supportsFps } from './formats.js';
 import { tokenize, createFollower, createTranscriptTracker } from './follow.js';
 import { scriptStats, formatClock } from './text.js';
-import { remuxToMp4, MEDIABUNNY } from './remux.js';
+import { remuxToMp4, repairPieces, MEDIABUNNY } from './remux.js';
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -502,7 +502,9 @@ async function finish(rec, parts) {
     // Recorded in pieces (see recorder.start below); join them into one ordinary MP4.
     try { take = await remuxToMp4(take, await loadMediabunny()); }
     catch (e) {
-      if (gen === finishGen) $('doneerr').textContent = `Couldn't tidy up the video file (${e.message || e.name}), so Photos may show the wrong length. The picture and sound are all there.`;
+      // Still repair iPhone's nonsense frame length, so the pieces play and show the right length.
+      try { take = await repairPieces(take); } catch {}
+      if (gen === finishGen) $('doneerr').textContent = `Couldn't join the video into one file (${e.message || e.name}). It should still play and save, but check it before you post.`;
     }
   }
   if (gen !== finishGen) return;   // you moved on (Record again, Edit script) while it finished

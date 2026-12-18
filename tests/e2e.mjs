@@ -370,6 +370,20 @@ async function captureGcFlow() {
   await page.close();
 }
 
+async function joinFailureFlow() {
+  // If the joining step can't run (say the phone is offline and its code never loaded), the
+  // take must still be there to play and save, with a plain note.
+  const page = await newPage();
+  await page.route('**/vendor/**', route => route.abort());
+  await openWith(page, 'hello there my friends');
+  await recordFor(page, 4500);
+  await page.waitForFunction(() => !document.getElementById('save').disabled, null, { timeout: 15000 });
+  check('a take that could not be joined can still be saved', await page.isEnabled('#save'));
+  check('and says so plainly', ((await page.textContent('#doneerr')) || '').startsWith("Couldn't join the video into one file"), await page.textContent('#doneerr'));
+  check('and still plays', await page.evaluate(() => document.getElementById('play').videoWidth > 0));
+  await page.close();
+}
+
 async function freezeFlow() {
   // iPhone pauses the camera's <video> when something else takes the audio (e.g. voice follow
   // restarting). The picture must keep moving: the app resumes the camera at once.
@@ -654,6 +668,7 @@ try {
   await updateFlow();
   await captureGcFlow();
   await freezeFlow();
+  await joinFailureFlow();
   await readingFlow();
   await bugFlow();
   await iphoneLengthFlow();
