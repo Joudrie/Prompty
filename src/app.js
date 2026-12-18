@@ -113,8 +113,24 @@ function setPaused(on) {
   $('paused').hidden = !on;
 }
 
-$('prompt').onclick = () => {
-  if (state.manual && scrolling) setPaused(!paused);
+// The word under (or nearest to) a tap, so small text is still easy to hit.
+function wordAt(x, y) {
+  let best = -1, bestD = 28;   // px: taps further than this from any word don't count
+  for (let i = 0; i < spans.length; i++) {
+    for (const r of spans[i].getClientRects()) {
+      const dx = Math.max(r.left - x, 0, x - r.right), dy = Math.max(r.top - y, 0, y - r.bottom);
+      const d = Math.hypot(dx, dy);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+  }
+  return best;
+}
+
+$('prompt').onclick = e => {
+  if (state.manual) { if (scrolling) setPaused(!paused); return; }
+  // Following your voice: tap a word to say "I'm here". Handy when singing or a word isn't heard.
+  const i = wordAt(e.clientX, e.clientY);
+  if (i >= 0) hooks.onWordTap(i);
 };
 
 function frame(now) {
@@ -278,7 +294,7 @@ $('quality').onclick = async () => {
 };
 
 // ---------- open / close ----------
-export const hooks = { onOpen() {}, onClose() {}, onRecordStart() {} };
+export const hooks = { onOpen() {}, onClose() {}, onRecordStart() {}, onWordTap() {} };
 
 const canRecord = () => typeof window.MediaRecorder === 'function' && typeof HTMLCanvasElement.prototype.captureStream === 'function';
 
@@ -522,6 +538,7 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let voiceOn = store.get('tp-voice', '0') === '1' && !!SR;
 let follower = null, tracker = null, recog = null, listening = false, restartTimer, heardTimer, marked = -1, failures = 0;
 const MAX_FAILURES = 4;
+const TAP_HINT = 'Tap any word to jump to it.';
 
 // Only touch the spans whose state changed since the last update.
 function markWords(pos) {
@@ -597,11 +614,13 @@ function setVoice(on) {
   $('voice').setAttribute('aria-checked', voiceOn);
   setManual(!voiceOn);
   if (voiceOn) {
+    if (!$('voicenote').textContent) $('voicenote').textContent = TAP_HINT;
     if (follower && follower.pos >= 0) { markWords(follower.pos); scrollToWord(follower.pos); }
     if (!listening && stream) { listening = true; listen(); }
   } else {
     stopListening();
     markWords(-1);
+    if ($('voicenote').textContent === TAP_HINT) $('voicenote').textContent = '';
   }
 }
 
@@ -619,6 +638,15 @@ hooks.onOpen = tokens => {
   setVoice(voiceOn);
 };
 hooks.onClose = () => stopListening();
+hooks.onWordTap = i => {
+  if (!follower) return;
+  const pos = follower.jumpTo(i);
+  if (pos < 0) return;
+  markWords(pos); scrollToWord(pos);
+  const w = spans[pos];
+  w.classList.remove('tapped'); void w.offsetWidth; w.classList.add('tapped');   // a quick "got it" flash
+  if ($('voicenote').textContent === TAP_HINT) $('voicenote').textContent = '';
+};
 hooks.onRecordStart = () => {
   follower?.reset(); markWords(-1);
   if (listening) { stopListening(); listening = true; listen(); }   // drop the rehearsal transcript

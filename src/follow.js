@@ -97,6 +97,16 @@ export function createFollower(tokens, { lookahead = 12, resyncReach = 60, resyn
   return {
     feed(spoken) { words(spoken).forEach(step); return pos; },
     reset() { pos = -1; heard = []; lost = 0; },
+    // The reader tapped word i: that is where they are now. Listening carries on from there,
+    // and nothing heard before the tap counts any more. Returns the new place.
+    jumpTo(i) {
+      if (!Number.isInteger(i) || i < 0 || i >= tokens.length || !real.length) return pos;
+      // Punctuation on its own isn't a place: use the word before it, or the first word.
+      const before = real.filter(t => t <= i);
+      pos = before.length ? before[before.length - 1] : real[0];
+      heard = []; lost = 0;
+      return pos;
+    },
     get pos() { return pos; },
   };
 }

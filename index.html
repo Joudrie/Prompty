@@ -102,6 +102,8 @@
   #text .w{transition:color .2s,opacity .25s}
   #text .w.said{opacity:.38}
   #text .w.now{color:var(--cue);opacity:1}
+  #text .w.tapped{animation:tapped .4s ease-out}
+  @keyframes tapped{from{text-shadow:0 0 18px var(--cue),0 1px 2px rgba(0,0,0,.6)}}
   #line{position:absolute;top:28%;left:10px;width:0;height:0;margin-top:-7px;border:7px solid transparent;border-left:9px solid var(--cue);border-right:0;pointer-events:none}
   #paused{position:absolute;left:50%;top:60%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:8px;height:38px;padding:0 16px;border-radius:19px;font-size:15px;font-weight:600;pointer-events:none}
 

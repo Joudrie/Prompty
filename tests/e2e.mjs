@@ -119,6 +119,55 @@ async function openWith(page, script) {
 }
 const nowIndex = page => page.evaluate(() => document.querySelector('#text .w.now')?.dataset.i ?? null);
 
+async function tapFlow() {
+  // Following your voice: tap a word to jump there (singing, or a word that isn't picked up).
+  const page = await newPage(FAKE_SR);
+  await openWith(page, 'loading dock cameras export search access inside system monitor then the next line begins here');
+  await page.click('#voice');
+  check('voice mode says words can be tapped', (await page.textContent('#voicenote')) === 'Tap any word to jump to it.');
+  await page.evaluate(() => window.__say('loading dock'));
+  check('speech clears the tap hint', (await page.textContent('#voicenote')) === '');
+  await page.click('#text .w[data-i="8"]');
+  check('tapping a word makes it the current word', (await nowIndex(page)) === '8', `now=${await nowIndex(page)}`);
+  check('words before the tapped one are marked said', (await page.locator('#text .w.said').count()) === 8);
+  await sleep(1200);
+  const gap = await page.evaluate(() => {
+    const w = document.querySelector('#text .w.now').getBoundingClientRect(), l = document.getElementById('line').getBoundingClientRect();
+    return Math.abs((w.top + w.height / 2) - (l.top + l.height / 2));
+  });
+  check('the tapped word scrolls to the reading line', gap < 6, `off by ${gap}px`);
+  await page.evaluate(() => window.__say('loading dock then the next'));
+  check('listening carries on from the tapped word', (await nowIndex(page)) === '11', `now=${await nowIndex(page)}`);
+
+  // A tap just beside a word (in the gap between lines) still picks the nearest word.
+  const near = await page.evaluate(() => { const r = document.querySelector('#text .w[data-i="2"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.bottom + 3 }; });
+  await page.mouse.click(near.x, near.y);
+  const picked = await nowIndex(page);
+  check('a near miss picks the nearest word (and can go back)', picked !== null && +picked <= 6, `now=${picked}`);
+
+  // Taps work during a take too.
+  await page.click('#rec');
+  await sleep(3400);
+  await page.click('#text .w[data-i="1"]');
+  check('tapping works while recording', (await nowIndex(page)) === '1', `now=${await nowIndex(page)}`);
+  check('tapping a word does not stop the take', await page.evaluate(() => document.getElementById('rec').classList.contains('on')));
+  await page.click('#rec');
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  await page.close();
+
+  // With the speed slider, a tap still pauses and resumes as before.
+  const manual = await newPage();
+  await openWith(manual, LONG);
+  await manual.click('#rec');
+  await sleep(3400);
+  const mid = await manual.evaluate(() => { const r = document.getElementById('prompt').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await manual.mouse.click(mid.x, mid.y);   // the words are moving, so tap a spot, not a word
+  check('speed mode: a tap still pauses', await manual.isVisible('#paused'));
+  check('speed mode: tapping does not highlight a word', (await nowIndex(manual)) === null);
+  await manual.click('#rec');
+  await manual.close();
+}
+
 async function voiceFlow() {
   const page = await newPage(FAKE_SR);
   await openWith(page, 'hello there my good friends');
@@ -239,6 +288,7 @@ async function robustnessFlow() {
   await sleep(3500);
   await page.click('#rec');
   await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  await page.waitForFunction(() => !document.getElementById('save').disabled, null, { timeout: 15000 });   // the take is ready once it has been joined
   const firstUrl = await page.getAttribute('#play', 'src');
   await page.click('#again');
   await page.waitForSelector('#stage', { state: 'visible' });
@@ -710,6 +760,7 @@ try {
   await polishFlow();
   await manualFlow();
   await robustnessFlow();
+  await tapFlow();
   await voiceFlow();
 } catch (e) {
   check('run without exceptions', false, e.stack);

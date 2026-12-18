@@ -212,3 +212,50 @@ test('spelling variants match (honorable and honourable)', () => {
   const f = follow('For Brutus is an honourable man');
   assert.equal(f.feed('for brutus is an honorable man'), 5);
 });
+
+// ---------- tapping a word to jump there ----------
+const DOCK = 'loading dock cameras export search access inside system monitor then the next line begins here';
+
+test('tapping a word moves the place to that word, and listening carries on from it', () => {
+  const f = follow(DOCK);
+  f.feed('loading dock');
+  assert.equal(f.pos, 1);
+  assert.equal(f.jumpTo(8), 8);          // tap "monitor"
+  assert.equal(f.pos, 8);
+  f.feed('then the next');
+  assert.equal(f.pos, 11);
+});
+
+test('tapping works before anything was heard, and backwards to redo a line', () => {
+  const f = follow(DOCK);
+  assert.equal(f.jumpTo(5), 5);
+  f.feed('inside system');
+  assert.equal(f.pos, 7);
+  assert.equal(f.jumpTo(1), 1);          // go back to "dock"
+  f.feed('cameras export');
+  assert.equal(f.pos, 3);
+});
+
+test('words heard before the tap cannot pull the place somewhere else', () => {
+  const f = follow('one two three four five six seven eight nine ten one two three four five six');
+  f.feed('one two three');
+  f.jumpTo(9);                            // tap "ten"
+  f.feed('one');                          // the very next word
+  assert.equal(f.pos, 10);
+});
+
+test('tapping punctuation on its own lands on the word before it', () => {
+  const f = follow('hello there - my friends');
+  assert.equal(f.jumpTo(2), 1);
+  f.feed('my');
+  assert.equal(f.pos, 3);
+  assert.equal(follow('- hello there').jumpTo(0), 1, 'nothing before it: the first real word');
+});
+
+test('a tap outside the script is ignored', () => {
+  const f = follow(DOCK);
+  f.feed('loading');
+  assert.equal(f.jumpTo(99), 0);
+  assert.equal(f.jumpTo(-3), 0);
+  assert.equal(f.jumpTo(NaN), 0);
+});
