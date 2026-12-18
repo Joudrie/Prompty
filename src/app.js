@@ -20,7 +20,7 @@ export const state = {
   manual: true,
 };
 
-let stream, caps = {}, recorder, chunks = [], blob, ext = 'mp4', tick, lock, recTrack, playUrl, camGen = 0, opening = false;
+let stream, caps = {}, recorder, chunks = [], blob, ext = 'mp4', tick, lock, capture, playUrl, camGen = 0, opening = false;
 let y = 0, targetY = null, scrolling = false, paused = false, last = 0, drawing = false, takeStart = 0, takeFormat = null, countTimer = null;
 const view = $('view'), ctx = view.getContext('2d'), cam = $('cam');
 
@@ -319,7 +319,7 @@ function closeCam() {
   stopCountdown();
   clearInterval(tick); scrolling = false; drawing = false; setPaused(false);
   if (recorder && recorder.state !== 'inactive') { recorder.onstop = null; recorder.stop(); }
-  recTrack?.stop(); recTrack = null;
+  releaseCapture();
   stream?.getTracks().forEach(t => t.stop()); stream = null;
   lock?.release?.(); lock = null;
   state.recording = false;
@@ -377,6 +377,11 @@ function countdown(n) {
 
 let stopping = false;
 
+function releaseCapture() {
+  capture?.getTracks().forEach(t => t.stop());
+  capture = null;
+}
+
 function stopTake() {
   if (stopping || !recorder || recorder.state !== 'recording') return;
   stopping = true;
@@ -390,7 +395,7 @@ function cancelTake() {
   try { r.stop(); } catch {}
   stopCountdown();
   clearInterval(tick);
-  recTrack?.stop(); recTrack = null;
+  releaseCapture();
   state.recording = false; scrolling = false;
   $('rec').classList.remove('on'); $('timer').classList.remove('on');
   $('rec').setAttribute('aria-label', 'Record');
@@ -410,8 +415,11 @@ $('rec').onclick = async () => {
   ext = type.includes('webm') ? 'webm' : 'mp4';
   const myChunks = chunks = [];
   draw();
-  recTrack = view.captureStream(state.fps).getVideoTracks()[0];
-  const rs = new MediaStream([recTrack, ...stream.getAudioTracks()]);
+  // Keep the canvas stream itself, not just its track, for the whole take: iPhone Safari stops
+  // the capture once that stream is garbage-collected, which froze takes at about 10 seconds
+  // while the sound kept recording.
+  capture = view.captureStream(state.fps);
+  const rs = new MediaStream([capture.getVideoTracks()[0], ...stream.getAudioTracks()]);
   const mic = stream.getAudioTracks()[0];
   const quiet = 'Your microphone went quiet (another app or voice follow may have taken it). Check the sound before you post.';
   if (mic) {

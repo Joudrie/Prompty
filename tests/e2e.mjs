@@ -20,7 +20,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const server = spawn('python3', ['-m', 'http.server', String(PORT)], { cwd: root, stdio: 'ignore' });
 await sleep(800);
 const browser = await chromium.launch({
-  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
+  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--js-flags=--expose-gc'],
 });
 
 async function newPage(initScript, viewport = { width: 390, height: 844 }) {
@@ -267,6 +267,41 @@ async function iphoneLengthFlow() {
   const args = await page.evaluate(() => window.__startArgs);
   check('takes are recorded in one piece (correct length on iPhone)', args.length === 1 && args[0].length === 0, JSON.stringify(args));
   check('a one-piece take still plays back', ratio > 0);
+  await page.close();
+}
+
+async function captureGcFlow() {
+  // iPhone Safari stops a canvas capture once its MediaStream is garbage-collected, which froze
+  // takes at about 10 seconds while the sound kept going. The app must hold that stream for the
+  // whole take. Force collection mid-take and check the capture stream is still alive.
+  const page = await newPage(() => {
+    // Chromium keeps a capture stream alive for as long as its track lives, so it can't show this
+    // bug. Stand in a Safari-like stream: an object only the app holds, whose capture ends when
+    // it is collected.
+    window.__caps = [];
+    const ended = new FinalizationRegistry(t => t.stop());
+    const orig = HTMLCanvasElement.prototype.captureStream;
+    HTMLCanvasElement.prototype.captureStream = function (...a) {
+      const track = orig.apply(this, a).getVideoTracks()[0];
+      const s = { getVideoTracks: () => [track], getTracks: () => [track] };
+      ended.register(s, track);
+      window.__lastTrack = track;   // holding the track doesn't keep the stand-in stream alive
+      window.__caps.push(new WeakRef(s));   // weak: the test itself must not keep it alive
+      return s;
+    };
+  });
+  await openWith(page, 'hello there my friends');
+  await page.click('#rec');
+  await sleep(4000);   // past the 3-2-1
+  for (let i = 0; i < 4; i++) { await page.evaluate(() => gc()); await sleep(100); }
+  const alive = await page.evaluate(() => window.__caps.length > 0 && !!window.__caps.at(-1).deref());
+  check('the canvas capture stream survives garbage collection during a take', alive);
+  check('the canvas capture track is still live during a take',
+    await page.evaluate(() => window.__caps.at(-1).deref()?.getVideoTracks()[0]?.readyState === 'live'));
+  await page.click('#rec');
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  check('the canvas capture is released after the take',
+    await page.evaluate(() => window.__lastTrack.readyState === 'ended'));
   await page.close();
 }
 
@@ -549,6 +584,7 @@ async function bugFlow() {
 }
 
 try {
+  await captureGcFlow();
   await freezeFlow();
   await readingFlow();
   await bugFlow();
