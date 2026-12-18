@@ -253,6 +253,22 @@ const centerGap = (page, sel) => page.evaluate(sel => {
 }, sel);
 const translate = page => page.evaluate(() => getComputedStyle(document.getElementById('text')).transform);
 
+async function iphoneLengthFlow() {
+  // iPhone Safari writes a broken length (e.g. 1,439 hours) into the file when MediaRecorder
+  // is started with a timeslice, so the take must be recorded in one piece.
+  const page = await newPage(() => {
+    window.__startArgs = [];
+    const start = MediaRecorder.prototype.start;
+    MediaRecorder.prototype.start = function (...a) { window.__startArgs.push(a); return start.apply(this, a); };
+  });
+  await openWith(page, 'hello there');
+  const ratio = await recordFor(page, 4000);
+  const args = await page.evaluate(() => window.__startArgs);
+  check('takes are recorded in one piece (correct length on iPhone)', args.length === 1 && args[0].length === 0, JSON.stringify(args));
+  check('a one-piece take still plays back', ratio > 0);
+  await page.close();
+}
+
 async function polishFlow() {
   // Script screen shows how long the script is.
   let page = await newPage();
@@ -359,6 +375,7 @@ async function polishFlow() {
 }
 
 try {
+  await iphoneLengthFlow();
   await polishFlow();
   await manualFlow();
   await robustnessFlow();

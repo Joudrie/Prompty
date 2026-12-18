@@ -344,7 +344,9 @@ $('rec').onclick = async () => {
   setPaused(false);
   y = startY(); targetY = null; place();
   hooks.onRecordStart();
-  recorder.start(1000);              // record through the countdown so the start is never clipped
+  // One piece, no timeslice: iPhone Safari writes a broken length (1000+ hours) into sliced MP4s.
+  // Recording starts before the countdown so the start is never clipped.
+  recorder.start();
   $('rec').classList.add('on'); $('timer').classList.add('on');
   $('rec').setAttribute('aria-label', 'Stop recording');
   takeStart = Date.now(); takeFormat = fmt();
