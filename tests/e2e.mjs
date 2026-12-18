@@ -255,18 +255,37 @@ const centerGap = (page, sel) => page.evaluate(sel => {
 const translate = page => page.evaluate(() => getComputedStyle(document.getElementById('text')).transform);
 
 async function iphoneLengthFlow() {
-  // iPhone Safari writes a broken length (e.g. 1,439 hours) into the file when MediaRecorder
-  // is started with a timeslice, so the take must be recorded in one piece.
+  // iPhone Safari stops writing picture into a take kept in one piece after about 18 MB, so MP4
+  // takes are recorded in one-second pieces. Pieces give a broken length in Photos, so the app
+  // joins them into one ordinary MP4 (moov + mdat, no moof) before you save.
   const page = await newPage(() => {
     window.__startArgs = [];
     const start = MediaRecorder.prototype.start;
     MediaRecorder.prototype.start = function (...a) { window.__startArgs.push(a); return start.apply(this, a); };
   });
   await openWith(page, 'hello there');
-  const ratio = await recordFor(page, 4000);
+  await page.click('#rec');
+  await sleep(7000);
+  await page.click('#rec');
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  await page.waitForFunction(() => !document.getElementById('save').disabled, null, { timeout: 15000 });
+  await page.waitForFunction(() => document.getElementById('play').readyState >= 1, null, { timeout: 10000 });
   const args = await page.evaluate(() => window.__startArgs);
-  check('takes are recorded in one piece (correct length on iPhone)', args.length === 1 && args[0].length === 0, JSON.stringify(args));
-  check('a one-piece take still plays back', ratio > 0);
+  check('MP4 takes are recorded in one-second pieces', args.length === 1 && args[0][0] === 1000, JSON.stringify(args));
+  const file = await page.evaluate(async () => {
+    const buf = new Uint8Array(await (await fetch(document.getElementById('play').src)).arrayBuffer());
+    const v = new DataView(buf.buffer), boxes = [];
+    for (let o = 0; o + 8 <= buf.length;) {
+      let size = v.getUint32(o); const type = String.fromCharCode(...buf.subarray(o + 4, o + 8));
+      if (size === 1) size = Number(v.getBigUint64(o + 8)); if (size === 0) size = buf.length - o;
+      boxes.push(type); o += size;
+    }
+    return { boxes, duration: document.getElementById('play').duration, info: document.getElementById('info').textContent, err: document.getElementById('doneerr').textContent };
+  });
+  check('the saved take is one ordinary MP4 (no pieces)', file.boxes.includes('moov') && file.boxes.includes('mdat') && !file.boxes.includes('moof'), file.boxes.join(','));
+  check('the saved take has its real length', file.duration > 6 && file.duration < 9, String(file.duration));
+  check('no file error after a take', file.err === '', file.err);
+  check('the take info is shown once it is ready', /^7 seconds|^8 seconds/.test(file.info), file.info);
   await page.close();
 }
 

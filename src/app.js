@@ -1,6 +1,7 @@
 import { FORMATS, QUALITIES, cropRect, outputSize, supportedQualities, supportsFps } from './formats.js';
 import { tokenize, createFollower, createTranscriptTracker } from './follow.js';
 import { scriptStats, formatClock } from './text.js';
+import { remuxToMp4, MEDIABUNNY } from './remux.js';
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -320,6 +321,7 @@ async function openCam() {
     return;
   } finally { opening = false; }
   releaseTake();
+  loadMediabunny().catch(() => {});
   camNote('');
   const tokens = renderText();
   scrolling = false; setPaused(false); showSettings(); targetY = null;
@@ -465,9 +467,11 @@ $('rec').onclick = async () => {
   setPaused(false);
   y = startY(); targetY = null; place();
   hooks.onRecordStart();
-  // One piece, no timeslice: iPhone Safari writes a broken length (1000+ hours) into sliced MP4s.
+  // MP4 is recorded in one-second pieces: iPhone Safari stops writing picture into a recording
+  // kept in one piece after about 18 MB (about 10 seconds at 1080p) while the sound carries on.
+  // finish() joins the pieces into one ordinary MP4 so Photos shows the right length.
   // Recording starts before the countdown so the start is never clipped.
-  recorder.start();
+  if (ext === 'mp4') recorder.start(1000); else recorder.start();
   $('rec').classList.add('on'); $('timer').classList.add('on');
   $('rec').setAttribute('aria-label', 'Stop recording');
   takeFormat = fmt();
@@ -475,20 +479,39 @@ $('rec').onclick = async () => {
   if (await countdown(3) && state.recording) scrolling = true;
 };
 
-function finish(rec, parts) {
+// The video library is only needed after a take; fetch it while the camera is open.
+let mediabunny = null;
+const loadMediabunny = () => (mediabunny ??= import(MEDIABUNNY).catch(e => { mediabunny = null; throw e; }));
+
+let finishGen = 0;
+async function finish(rec, parts) {
   stopping = false;
   const secs = Math.max(1, Math.round((Date.now() - takeStart) / 1000));
   const q = `${state.quality === '4k' ? '4K' : state.quality}`;
-  blob = new Blob(parts, { type: rec.mimeType || 'video/' + ext });
+  let take = new Blob(parts, { type: rec.mimeType || 'video/' + ext });
   chunks = [];
   closeCam();
-  releaseTake(false);
+  releaseTake();
+  const gen = finishGen;
+  $('doneerr').textContent = '';
+  $('takelog').textContent = takeTrouble ? `Picture trouble in this take: ${takeLog.join(' · ')}` : '';
+  $('info').textContent = 'Finishing your video…';
+  $('save').disabled = true;
+  show('done');
+  if (ext === 'mp4') {
+    // Recorded in pieces (see recorder.start below); join them into one ordinary MP4.
+    try { take = await remuxToMp4(take, await loadMediabunny()); }
+    catch (e) {
+      if (gen === finishGen) $('doneerr').textContent = `Couldn't tidy up the video file (${e.message || e.name}), so Photos may show the wrong length. The picture and sound are all there.`;
+    }
+  }
+  if (gen !== finishGen) return;   // you moved on (Record again, Edit script) while it finished
+  blob = take;
   playUrl = URL.createObjectURL(blob);
   $('play').src = playUrl;
   const len = secs < 60 ? `${secs} second${secs === 1 ? '' : 's'}` : formatClock(secs);
   $('info').textContent = `${len}, ${ratioText(takeFormat)} for ${takeFormat.label}, ${q}`;
-  $('takelog').textContent = takeTrouble ? `Picture trouble in this take: ${takeLog.join(' · ')}` : '';
-  show('done');
+  $('save').disabled = false;
 }
 
 // ---------- follow my voice ----------
@@ -612,7 +635,7 @@ $('save').onclick = async () => {
 function releaseTake(dropBlob = true) {
   if (playUrl) { URL.revokeObjectURL(playUrl); playUrl = null; }
   $('play').removeAttribute('src'); $('play').load();
-  if (dropBlob) blob = null;
+  if (dropBlob) { blob = null; finishGen++; }   // a take still being finished is dropped too
 }
 $('again').onclick = openCam;
 $('edit').onclick = () => { releaseTake(); show('setup'); applyUpdate(); script.focus(); };
