@@ -136,7 +136,22 @@ const fmt = () => FORMATS.find(f => f.id === state.format) || FORMATS[0];
 const qual = () => QUALITIES.find(q => q.id === state.quality) || QUALITIES[1];
 const ratioText = f => f.ratio === 1 ? '1:1' : f.ratio === 4 / 5 ? '4:5' : f.ratio < 1 ? '9:16' : '16:9';
 
+// iPhone pauses the camera's <video> when something else takes the audio (voice follow
+// starting or restarting, a call, Siri). Drawing a paused video records a frozen picture while
+// the sound carries on, so resume it straight away and keep an eye on it.
+cam.addEventListener('pause', () => { if (stream) cam.play().catch(() => {}); });
+let lastFrameTime = -1, stalledSince = 0;
+function watchCamera() {
+  const now = performance.now();
+  if (cam.paused) cam.play().catch(() => {});
+  if (cam.currentTime !== lastFrameTime) { lastFrameTime = cam.currentTime; stalledSince = now; return; }
+  if (state.recording && now - stalledSince > 1500 && !$('camnote').textContent) {
+    camNote('The camera picture stopped moving. If it doesn\'t come back, stop and record again.');
+  }
+}
+
 function draw() {
+  if (stream) watchCamera();
   const vw = cam.videoWidth, vh = cam.videoHeight;
   if (!vw || cam.readyState < 2) return;
   const c = cropRect(vw, vh, fmt().ratio);

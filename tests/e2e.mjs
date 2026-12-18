@@ -270,6 +270,27 @@ async function iphoneLengthFlow() {
   await page.close();
 }
 
+async function freezeFlow() {
+  // iPhone pauses the camera's <video> when something else takes the audio (e.g. voice follow
+  // restarting). The picture must keep moving: the app resumes the camera at once.
+  const page = await newPage();
+  await openWith(page, 'hello there my friends');
+  await page.click('#rec');
+  await sleep(3500);
+  await page.evaluate(() => document.getElementById('cam').pause());
+  await sleep(400);
+  check('a paused camera feed resumes during a take', await page.evaluate(() => !document.getElementById('cam').paused));
+  const moving = await page.evaluate(async () => {
+    const v = document.getElementById('view'), c = v.getContext('2d');
+    const sample = () => Array.from(c.getImageData(0, 0, v.width, v.height).data.filter((_, i) => i % 4093 === 0)).join(',');
+    const a = sample(); await new Promise(r => setTimeout(r, 300)); return a !== sample();
+  });
+  check('the recorded picture keeps moving after the camera was paused', moving);
+  await page.click('#rec');
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  await page.close();
+}
+
 async function readingFlow() {
   // Small phone, vertical take: Save must still be on screen and tappable.
   let page = await newPage(null, { width: 320, height: 568 });
@@ -528,6 +549,7 @@ async function bugFlow() {
 }
 
 try {
+  await freezeFlow();
   await readingFlow();
   await bugFlow();
   await iphoneLengthFlow();
