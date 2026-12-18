@@ -25,8 +25,9 @@
 
   /* Stage */
   #stage{position:fixed;inset:0;display:none;background:#000;overflow:hidden}
-  #cam{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
-  #view{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;transform:scaleX(-1)}
+  /* The source video stays full size (some phones stop decoding hidden videos); the opaque canvas covers it. */
+  #cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
+  #view{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;transform:scaleX(-1);background:#000}
   #overlay{position:absolute;inset:0;display:flex;flex-direction:column;pointer-events:none}
   #overlay > *{pointer-events:auto}
 
@@ -44,13 +45,15 @@
   #voice[aria-checked="true"]{background:#2f6bff}
   #voicenote{font-size:12px;color:#aab1c2;min-height:0}
   #voicenote:empty{display:none}
+  #camnote{font-size:13px;color:#ffd0a8}
+  #camnote:empty{display:none}
 
   #prompt{position:relative;flex:0 0 40%;overflow:hidden;background:linear-gradient(#000c,#0009 80%,#0000)}
   #text{position:relative;padding:0 18px;font-weight:700;line-height:1.3;white-space:pre-wrap;text-shadow:0 1px 3px #000;will-change:transform}
   #text .w{transition:color .15s,opacity .15s}
   #text .w.said{opacity:.45}
   #text .w.now{color:#ffd84d;opacity:1}
-  #line{position:absolute;left:0;right:0;top:45%;height:2px;background:#2f6bff88;pointer-events:none}
+  #line{position:absolute;left:4px;width:6px;top:45%;height:24px;margin-top:-12px;border-radius:3px;background:#2f6bff;pointer-events:none}
 
   #count{position:absolute;inset:0;display:none;align-items:center;justify-content:center;font-size:140px;font-weight:800;text-shadow:0 2px 12px #000;pointer-events:none}
 
@@ -98,6 +101,7 @@
         <button id="voice" role="switch" aria-checked="false">🎤 Follow my voice</button>
       </div>
       <div id="voicenote"></div>
+      <div id="camnote" role="alert"></div>
     </div>
     <div id="prompt"><div id="line"></div><div id="text"></div></div>
     <div id="bottom">

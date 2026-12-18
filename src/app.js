@@ -1,5 +1,5 @@
 import { FORMATS, QUALITIES, cropRect, outputSize, supportedQualities, supportsFps } from './formats.js';
-import { tokenize, createFollower } from './follow.js';
+import { tokenize, createFollower, createTranscriptTracker } from './follow.js';
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -17,7 +17,7 @@ export const state = {
   manual: true,
 };
 
-let stream, caps = {}, recorder, chunks = [], blob, ext = 'mp4', tick, lock, recTrack;
+let stream, caps = {}, recorder, chunks = [], blob, ext = 'mp4', tick, lock, recTrack, playUrl, camGen = 0, opening = false;
 let y = 0, targetY = null, scrolling = false, last = 0, drawing = false;
 const view = $('view'), ctx = view.getContext('2d'), cam = $('cam');
 
@@ -99,13 +99,21 @@ function draw() {
   ctx.drawImage(cam, c.sx, c.sy, c.sw, c.sh, 0, 0, view.width, view.height);
 }
 
+const camNote = msg => { $('camnote').textContent = msg; };
+
+// Opens the camera at the current quality. A request that finishes after the camera was
+// closed or reopened is stopped at once, so nothing is left running.
 async function startCamera() {
+  const gen = ++camGen;
   stream?.getTracks().forEach(t => t.stop());
+  stream = null;
   const short = qual().short;
-  stream = await navigator.mediaDevices.getUserMedia({
+  const s = await navigator.mediaDevices.getUserMedia({
     video: { facingMode: 'user', width: { ideal: Math.round(short * 16 / 9) }, height: { ideal: short }, frameRate: { ideal: state.fps } },
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true },
   });
+  if (gen !== camGen) { s.getTracks().forEach(t => t.stop()); throw new DOMException('Superseded', 'AbortError'); }
+  stream = s;
   cam.srcObject = stream;
   await cam.play().catch(() => {});
   caps = stream.getVideoTracks()[0]?.getCapabilities?.() || {};
@@ -147,23 +155,43 @@ $('quality').onclick = async () => {
   const opts = qualityOptions();
   const i = opts.findIndex(o => o.q === state.quality && o.fps === state.fps);
   const next = opts[(i + 1) % opts.length];
+  const prev = { q: state.quality, fps: state.fps, label: $('quality').textContent };
   state.quality = next.q; state.fps = next.fps;
   renderControls();
-  try { await startCamera(); } catch (e) { $('voicenote').textContent = 'Could not switch quality: ' + (e.message || e.name); }
+  $('quality').disabled = true;
+  camNote('');
+  try { await startCamera(); }
+  catch (e) {
+    if (e.name === 'AbortError') return;
+    state.quality = prev.q; state.fps = prev.fps;
+    renderControls();
+    try {
+      await startCamera();
+      camNote(`Could not switch quality (${e.message || e.name}). Staying on ${prev.label}.`);
+    } catch (e2) {
+      camNote(`Could not switch quality, and the camera stopped (${e2.message || e2.name}). Tap Close and open the camera again.`);
+    }
+  }
+  renderControls();
 };
 
 // ---------- open / close ----------
 export const hooks = { onOpen() {}, onClose() {}, onRecordStart() {} };
 
 async function openCam() {
+  if (opening) return;
   $('err').textContent = '';
   if (!$('script').value.trim()) { $('err').textContent = 'Paste your script first.'; return; }
+  releaseTake();
+  opening = true;
   try { await startCamera(); }
   catch (e) {
+    if (e.name === 'AbortError') return;
     $('err').textContent = 'Could not open the camera and microphone: ' + (e.message || e.name) + '. Allow both for this site in your browser settings, then try again.';
     $('setup').style.display = 'flex'; $('done').style.display = 'none';
     return;
-  }
+  } finally { opening = false; }
+  camNote('');
   const tokens = renderText();
   scrolling = false; showSettings(); targetY = null;
   $('setup').style.display = 'none'; $('done').style.display = 'none'; $('stage').style.display = 'block';
@@ -175,6 +203,7 @@ async function openCam() {
 }
 
 function closeCam() {
+  camGen++;
   clearInterval(tick); scrolling = false; drawing = false;
   if (recorder && recorder.state !== 'inactive') { recorder.onstop = null; recorder.stop(); }
   recTrack?.stop(); recTrack = null;
@@ -215,6 +244,8 @@ $('rec').onclick = async () => {
   draw();
   recTrack = view.captureStream(state.fps).getVideoTracks()[0];
   const rs = new MediaStream([recTrack, ...stream.getAudioTracks()]);
+  const mic = stream.getAudioTracks()[0];
+  if (mic) mic.onmute = () => { if (state.recording) camNote('Your microphone went quiet during this take (another app or voice follow may have taken it). Check the sound before you post.'); };
   recorder = new MediaRecorder(rs, { mimeType: type || undefined, videoBitsPerSecond: state.quality === '4k' ? 20e6 : 8e6, audioBitsPerSecond: 192e3 });
   recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
   recorder.onstop = finish;
@@ -232,9 +263,12 @@ $('rec').onclick = async () => {
 function finish() {
   const size = `${view.width}x${view.height}`;
   blob = new Blob(chunks, { type: recorder.mimeType || 'video/' + ext });
+  chunks = [];
   closeCam();
   renderControls();
-  $('play').src = URL.createObjectURL(blob);
+  releaseTake(false);
+  playUrl = URL.createObjectURL(blob);
+  $('play').src = playUrl;
   $('info').textContent = `${size} · ${(blob.size / 1e6).toFixed(1)} MB · .${ext}`;
   $('stage').style.display = 'none'; $('done').style.display = 'flex';
 }
@@ -242,7 +276,7 @@ function finish() {
 // ---------- follow my voice ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let voiceOn = store.get('tp-voice', '0') === '1' && !!SR;
-let follower = null, recog = null, listening = false, restartTimer;
+let follower = null, tracker = null, recog = null, listening = false, restartTimer;
 
 function markWords(pos) {
   for (const w of $('text').querySelectorAll('.w')) {
@@ -256,13 +290,14 @@ function listen() {
   if (!SR || !voiceOn || !listening) return;
   clearTimeout(restartTimer);
   const r = recog = new SR();
+  tracker?.reset();   // a new recognizer starts a new list of results
   r.continuous = true;
   r.interimResults = true;
   r.lang = navigator.language || 'en-US';
   let delay = 250;
   r.onresult = e => {
-    const res = e.results[e.results.length - 1];
-    const before = follower.pos, pos = follower.feed(res[0].transcript);
+    if (recog !== r) return;   // late results from a recognizer we already replaced
+    const before = follower.pos, pos = tracker.update(Array.from(e.results, res => res[0].transcript));
     if (pos !== before) { markWords(pos); scrollToWord(pos); }
     $('voicenote').textContent = '';
   };
@@ -312,18 +347,30 @@ if (!SR) {
 
 hooks.onOpen = tokens => {
   follower = createFollower(tokens);
+  tracker = createTranscriptTracker(follower);
   markWords(-1);
   setVoice(voiceOn);
 };
 hooks.onClose = () => stopListening();
-hooks.onRecordStart = () => { follower?.reset(); markWords(-1); };
+hooks.onRecordStart = () => {
+  follower?.reset(); markWords(-1);
+  if (listening) { stopListening(); listening = true; listen(); }   // drop the rehearsal transcript
+};
 
 $('save').onclick = async () => {
   const name = 'prompty-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.' + ext;
   const file = new File([blob], name, { type: blob.type });
   if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60e3);
 };
+
+// Frees the last take's video (4K takes are large; phones kill tabs that hold several).
+function releaseTake(dropBlob = true) {
+  if (playUrl) { URL.revokeObjectURL(playUrl); playUrl = null; }
+  $('play').removeAttribute('src'); $('play').load();
+  if (dropBlob) blob = null;
+}
 $('again').onclick = openCam;
 
 showSettings();

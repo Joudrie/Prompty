@@ -8,34 +8,70 @@ export function tokenize(script) {
   return script.split(/\s+/).filter(Boolean).map(text => ({ text, norm: normalize(text) }));
 }
 
-// pos is the index of the last script word the speaker has said (-1 = none yet).
-// It only ever moves forward, and only within `lookahead` words of where it is.
-export function createFollower(tokens, { lookahead = 12 } = {}) {
-  let pos = -1;
+const words = s => s.split(/\s+/).map(normalize).filter(Boolean);
 
-  // True when every token strictly between pos and j is punctuation-only.
+// pos is the index of the last script word the speaker has said (-1 = none yet).
+// feed() takes only NEW spoken words (see createTranscriptTracker). pos only moves forward:
+// within `lookahead` words for a single word, or anywhere ahead when the last three spoken
+// words match three script words in a row (re-sync after dropped or skipped speech).
+export function createFollower(tokens, { lookahead = 12 } = {}) {
+  let pos = -1, recent = [];
+  const real = tokens.map((t, i) => i).filter(i => tokens[i].norm);   // indexes of non-punctuation tokens
+
   const isNext = j => {
     for (let k = pos + 1; k < j; k++) if (tokens[k].norm) return false;
     return true;
   };
 
-  function step(w, prev) {
+  function nearby(w, prev) {
     const end = Math.min(pos + lookahead, tokens.length - 1);
     const hits = [];
     for (let j = pos + 1; j <= end; j++) if (tokens[j].norm === w) hits.push(j);
     for (const j of hits) {
       const prevMatches = prev && tokens.slice(Math.max(0, j - 3), j).some(t => t.norm === prev);
-      if (isNext(j) || prevMatches || (w.length >= 4 && hits.length === 1)) { pos = j; return; }
+      if (isNext(j) || prevMatches || (w.length >= 4 && hits.length === 1)) return j;
     }
+    return -1;
+  }
+
+  function resync() {
+    if (recent.length < 3) return -1;
+    for (let r = 2; r < real.length; r++) {
+      const j = real[r];
+      if (j <= pos) continue;
+      if (recent.every((w, k) => tokens[real[r - 2 + k]].norm === w)) return j;
+    }
+    return -1;
+  }
+
+  function step(w) {
+    const prev = recent[recent.length - 1];
+    recent = [...recent, w].slice(-3);
+    let j = nearby(w, prev);
+    if (j < 0) j = resync();
+    if (j >= 0) pos = j;
   }
 
   return {
-    feed(spoken) {
-      const words = spoken.split(/\s+/).map(normalize).filter(Boolean);
-      words.forEach((w, i) => step(w, words[i - 1]));
-      return pos;
-    },
-    reset() { pos = -1; },
+    feed(spoken) { words(spoken).forEach(step); return pos; },
+    reset() { pos = -1; recent = []; },
     get pos() { return pos; },
+  };
+}
+
+// Speech recognizers resend the whole utterance on every update (and revise words as they go).
+// This feeds the follower each spoken word once, by its place in the session's results.
+// `results` is the session's transcripts, one string per result index.
+export function createTranscriptTracker(follower) {
+  let seen = [];
+  return {
+    update(results) {
+      results.forEach((text, i) => {
+        const ws = words(text), had = seen[i] || (seen[i] = []);
+        ws.forEach((w, k) => { if (had[k] !== w) { had[k] = w; follower.feed(w); } });
+      });
+      return follower.pos;
+    },
+    reset() { seen = []; },
   };
 }

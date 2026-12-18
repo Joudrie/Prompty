@@ -57,8 +57,9 @@ test('does not jump beyond the lookahead window', () => {
 test('a short common word alone does not jump ahead', () => {
   const f = follow('a cat sat on the mat and the dog ran');
   assert.equal(f.feed('a cat'), 1);
+  assert.equal(f.feed('um'), 1);
   assert.equal(f.feed('the'), 1);
-  assert.equal(f.feed('a cat sat on the'), 4);
+  assert.equal(f.feed('sat on the'), 4);
 });
 
 test('punctuation-only tokens are stepped over', () => {
@@ -72,4 +73,60 @@ test('reset goes back to the start', () => {
   f.reset();
   assert.equal(f.pos, -1);
   assert.equal(f.feed('one'), 0);
+});
+
+import { createTranscriptTracker } from '../src/follow.js';
+
+const PARA = 'So the thing about the camera is that the light matters more than the lens and the sound matters more than the light so start with the sound and then fix the light before you ever buy a new lens';
+
+test('tracker follows a growing interim transcript word by word', () => {
+  const f = follow(PARA), t = createTranscriptTracker(f);
+  const words = PARA.split(' ');
+  for (let n = 1; n <= words.length; n++) {
+    assert.equal(t.update([words.slice(0, n).join(' ')]), n - 1, `after ${n} words`);
+  }
+});
+
+test('tracker ignores the same interim transcript sent twice', () => {
+  const t = createTranscriptTracker(follow('go team go team win now'));
+  assert.equal(t.update(['go team']), 1);
+  assert.equal(t.update(['go team']), 1);
+});
+
+test('tracker reads every result in the session, not just the last', () => {
+  const t = createTranscriptTracker(follow('one two three four five six'));
+  assert.equal(t.update(['one two three', 'four']), 3);
+  assert.equal(t.update(['one two three', 'four five']), 4);
+});
+
+test('tracker feeds a revised word once it changes', () => {
+  const t = createTranscriptTracker(follow('show the camera now'));
+  assert.equal(t.update(['show the cam']), 1);
+  assert.equal(t.update(['show the camera']), 2);
+});
+
+test('tracker reset forgets what was already fed', () => {
+  const f = follow('alpha bravo charlie'), t = createTranscriptTracker(f);
+  t.update(['alpha bravo']);
+  f.reset(); t.reset();
+  assert.equal(t.update(['alpha']), 0);
+});
+
+test('follower keeps the previous word across separate feeds', () => {
+  const f = follow('hello big bad world');
+  f.feed('hello'); f.feed('big');
+  assert.equal(f.feed('world'), 3);
+});
+
+test('re-syncs when three spoken words in a row match far ahead', () => {
+  const words = Array.from({ length: 46 }, (_, i) => 'word' + i);
+  const f = follow(words.join(' '));
+  for (let i = 0; i <= 4; i++) f.feed(words[i]);
+  assert.equal(f.pos, 4);
+  f.feed('word20'); f.feed('word21');
+  assert.equal(f.pos, 4);
+  f.feed('word22');
+  assert.equal(f.pos, 22);
+  f.feed('word23');
+  assert.equal(f.pos, 23);
 });

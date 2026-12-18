@@ -99,12 +99,12 @@ const FAKE_SR = () => {
   }
   window.SpeechRecognition = FakeSR;
   Object.defineProperty(window, 'webkitSpeechRecognition', { value: undefined, configurable: true });
-  window.__say = text => {
-    const r = window.__sr[window.__sr.length - 1];
-    const alt = { transcript: text, confidence: 0.9 };
-    const result = Object.assign([alt], { isFinal: false });
-    r.onresult?.({ resultIndex: 0, results: [result] });
+  // Like a real recognizer: every update carries the session's whole transcript so far.
+  window.__sayOn = (r, texts) => {
+    const results = [].concat(texts).map(t => Object.assign([{ transcript: t, confidence: 0.9 }], { isFinal: false }));
+    r.onresult?.({ resultIndex: 0, results });
   };
+  window.__say = texts => window.__sayOn(window.__sr[window.__sr.length - 1], texts);
   window.__end = () => { const r = window.__sr[window.__sr.length - 1]; r.running = false; r.onend?.(); };
 };
 const NO_SR = () => {
@@ -144,9 +144,13 @@ async function voiceFlow() {
   });
   check('current word scrolls to the reading line', gap < 6, `off by ${gap}px`);
 
+  const before = await page.evaluate(() => window.__sr.length);
   await page.click('#rec');
   await sleep(200);
   check('starting a recording resets the highlight', (await nowIndex(page)) === null);
+  check('starting a recording starts a fresh recognizer', await page.evaluate(n => window.__sr.length === n + 1, before));
+  await page.evaluate(n => window.__sayOn(window.__sr[n - 1], 'hello there my good'), before);
+  check('late results from the rehearsal are ignored', (await nowIndex(page)) === null, `now=${await nowIndex(page)}`);
   await page.evaluate(() => window.__say('hello'));
   check('follow works while recording', (await nowIndex(page)) === '0');
   await page.click('#rec');
@@ -160,6 +164,24 @@ async function voiceFlow() {
   check('turning voice off brings the slider back', await page.isVisible('#speed'));
   await page.context().close();
 
+  // Interim results resend the whole utterance; reading perfectly must track word for word.
+  const para = 'So the thing about the camera is that the light matters more than the lens and the sound matters more than the light so start with the sound and then fix the light before you ever buy a new lens';
+  const grow = await newPage(FAKE_SR);
+  await openWith(grow, para);
+  if ((await grow.getAttribute('#voice', 'aria-checked')) !== 'true') await grow.click('#voice');
+  const wrong = await grow.evaluate(text => {
+    const ws = text.split(' '), bad = [];
+    for (let n = 1; n <= ws.length; n++) {
+      window.__say(ws.slice(0, n).join(' '));
+      window.__say(ws.slice(0, n).join(' '));   // duplicate update
+      const now = document.querySelector('#text .w.now')?.dataset.i;
+      if (now !== String(n - 1)) bad.push(`${n - 1}->${now}`);
+    }
+    return bad;
+  }, para);
+  check('growing and repeated transcripts track word for word', wrong.length === 0, wrong.slice(0, 5).join(' '));
+  await grow.context().close();
+
   const plain = await newPage(NO_SR);
   await openWith(plain, 'hello there');
   check('voice switch is disabled without speech support', await plain.locator('#voice').isDisabled());
@@ -168,8 +190,65 @@ async function voiceFlow() {
   await plain.context().close();
 }
 
+// Wraps the camera so the test can see every stream, fail a request, and fake a 4K/60 camera.
+const INSTRUMENT = () => {
+  window.__streams = [];
+  const md = navigator.mediaDevices, gum = md.getUserMedia.bind(md);
+  md.getUserMedia = async c => {
+    if (window.__failNext) { window.__failNext = false; throw new DOMException('Could not start video source', 'NotReadableError'); }
+    await new Promise(r => setTimeout(r, 150));
+    const st = await gum(c); window.__streams.push(st); return st;
+  };
+  MediaStreamTrack.prototype.getCapabilities = function () {
+    return this.kind === 'video' ? { width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 60 } } : {};
+  };
+  window.__revoked = new Set();
+  const rv = URL.revokeObjectURL.bind(URL);
+  URL.revokeObjectURL = u => { window.__revoked.add(u); rv(u); };
+};
+const liveTracks = page => page.evaluate(() => window.__streams.flatMap(st => st.getTracks()).filter(t => t.readyState === 'live').length);
+
+async function robustnessFlow() {
+  const page = await newPage(INSTRUMENT);
+  await page.fill('#script', 'one two three four five');
+  await page.dblclick('#go');
+  await page.waitForSelector('#stage', { state: 'visible' });
+  await sleep(600);
+  await page.click('#close');
+  await sleep(300);
+  check('double-tapping Open camera leaves nothing on after Close', (await liveTracks(page)) === 0, `${await liveTracks(page)} live tracks`);
+
+  await page.click('#go');
+  await page.waitForSelector('#stage', { state: 'visible' });
+  await sleep(400);
+  check('the video source stays laid out at full size', await page.evaluate(() => document.getElementById('cam').getBoundingClientRect().width > 100));
+  check('quality chip offers choices on a 4K/60 camera', await page.locator('#quality').isEnabled());
+  const label = await page.textContent('#quality');
+  await page.evaluate(() => { window.__failNext = true; });
+  await page.click('#quality');
+  await sleep(1200);
+  check('failed quality switch keeps the old setting', (await page.textContent('#quality')) === label, `${label} -> ${await page.textContent('#quality')}`);
+  check('failed quality switch keeps a live camera', await page.evaluate(() => window.__streams.at(-1).getVideoTracks()[0].readyState === 'live'));
+  check('failed quality switch says so', ((await page.textContent('#camnote')) || '').includes('Could not switch'));
+
+  await page.click('#rec');
+  await sleep(600);
+  await page.evaluate(() => window.__streams.at(-1).getAudioTracks()[0].dispatchEvent(new Event('mute')));
+  check('muted microphone during a take shows a warning', ((await page.textContent('#camnote')) || '').toLowerCase().includes('microphone'));
+  await sleep(3500);
+  await page.click('#rec');
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  const firstUrl = await page.getAttribute('#play', 'src');
+  await page.click('#again');
+  await page.waitForSelector('#stage', { state: 'visible' });
+  check('the previous take is released from memory', await page.evaluate(u => window.__revoked.has(u), firstUrl));
+  await page.click('#close');
+  await page.context().close();
+}
+
 try {
   await manualFlow();
+  await robustnessFlow();
   await voiceFlow();
 } catch (e) {
   check('run without exceptions', false, e.stack);

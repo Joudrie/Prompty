@@ -25,7 +25,9 @@ Any static host works too (Netlify, Cloudflare Pages, Vercel): there is no build
 
 Voice follow uses the speech recognition built into your browser, so it's free, but the browser sends what it hears to its speech service (Google in Chrome, Apple in Safari). It works best in Chrome on Android and Safari on iPhone. Firefox doesn't support it, and the switch is greyed out there.
 
-On some iPhones, listening and recording the microphone at the same time can be unreliable. If the highlight stops moving while you record, switch voice follow off and use the speed bar. Manual mode always works.
+On some phones, listening and recording the microphone at the same time can be unreliable: the highlight may stop moving, or the take's sound may go quiet. Prompty shows a warning if the microphone goes quiet during a take. Android may also play a short beep each time voice follow restarts after a pause, and that beep can end up in the video. If either happens, switch voice follow off and use the speed bar. Manual mode always works.
+
+Pick your format and hold the phone the way you'll film before you hit record. Rotating the phone mid-take keeps the video's size but stretches the picture.
 
 ## Develop
 
