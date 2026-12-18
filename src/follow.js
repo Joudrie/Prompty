@@ -11,58 +11,100 @@ export function tokenize(script) {
 
 const words = s => s.split(/\s+/).map(normalize).filter(Boolean);
 
+// Edit distance, so near-misses from the recognizer still match ("honorable" / "honourable").
+function lev(a, b) {
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+export function similar(a, b) {
+  if (a === b) return true;
+  const short = Math.min(a.length, b.length), long = Math.max(a.length, b.length);
+  if (short < 4 || long - short > 2) return false;
+  return lev(a, b) <= (long >= 8 ? 2 : 1);
+}
+
 // pos is the index of the last script word the speaker has said (-1 = none yet).
 // feed() takes only NEW spoken words (see createTranscriptTracker). pos only moves forward:
-// within `lookahead` words for a single word, or anywhere ahead when the last three spoken
-// words match three script words in a row (re-sync after dropped or skipped speech).
-export function createFollower(tokens, { lookahead = 12, resyncReach = 60 } = {}) {
-  let pos = -1, recent = [];
+// - to the next word, or over a skipped word or two when the words just said lead up to it;
+// - further (up to `lookahead` words) only when at least two of the words just said line up
+//   with the script right before it;
+// - after several words that matched nothing, to where the last four words said appear in a row
+//   (re-sync), unless those words also match what was just read (the speaker repeated a line).
+export function createFollower(tokens, { lookahead = 12, resyncReach = 60, resyncWords = 4 } = {}) {
+  let pos = -1, heard = [], lost = 0;
   const real = tokens.map((t, i) => i).filter(i => tokens[i].norm);   // indexes of non-punctuation tokens
+  const rank = new Map(real.map((t, r) => [t, r]));
+  const rankOf = i => (i < 0 ? -1 : rank.get(i));
 
-  const isNext = j => {
-    for (let k = pos + 1; k < j; k++) if (tokens[k].norm) return false;
-    return true;
-  };
+  // How many of the words heard before the current one line up, in order, just before rank r.
+  // Only words from `floor` on count: words already read can't justify a jump.
+  function context(r, floor) {
+    let score = 0, at = r - 1;
+    // Walk back through what was just said; stop at the first word that doesn't line up.
+    for (let h = heard.length - 2; h >= Math.max(0, heard.length - 4) && at >= floor; h--) {
+      let hit = -1;
+      for (let back = 0; back < 3 && at - back >= floor; back++) {
+        if (similar(tokens[real[at - back]].norm, heard[h])) { hit = at - back; break; }
+      }
+      if (hit < 0) break;
+      score++; at = hit - 1;
+    }
+    return score;
+  }
 
-  function nearby(w, prev) {
-    const end = Math.min(pos + lookahead, tokens.length - 1);
-    const hits = [];
-    for (let j = pos + 1; j <= end; j++) if (tokens[j].norm === w) hits.push(j);
-    for (const j of hits) {
-      const prevMatches = prev && tokens.slice(Math.max(0, j - 3), j).some(t => t.norm === prev);
-      if (isNext(j) || prevMatches || (w.length >= 4 && hits.length === 1)) return j;
+  function nearby(w) {
+    const from = rankOf(pos) + 1, to = Math.min(real.length - 1, from + lookahead - 1);
+    for (let r = from; r <= to; r++) {
+      if (!similar(tokens[real[r]].norm, w)) continue;
+      const skipped = r - from;
+      if (skipped === 0) return real[r];
+      // "I", "a", "to": the next word, or over one missed word right after the word just matched.
+      if (w.length < 3) { if (skipped === 1 && context(r, from - 1) >= 1) return real[r]; continue; }
+      // Over a word or two: the word just matched may lead up to it.
+      if (skipped <= 2 && w.length >= 4 && context(r, Math.max(0, from - 1)) >= 1) return real[r];
+      // Further: two of the words just said must sit in the skipped stretch, before this one.
+      if (context(r, from) >= 2) return real[r];
     }
     return -1;
   }
 
+  // Does the run of words just heard match the script, in a row, ending at rank r?
+  const runEndsAt = (run, r) => r - run.length + 1 >= 0 && run.every((w, k) => similar(tokens[real[r - run.length + 1 + k]].norm, w));
+
   function resync() {
-    if (recent.length < 3) return -1;
-    for (let r = 2; r < real.length; r++) {
-      const j = real[r];
-      if (j <= pos) continue;
-      if (j > pos + resyncReach) break;   // a common phrase far ahead is more likely an ad-lib
-      if (recent.every((w, k) => tokens[real[r - 2 + k]].norm === w)) return j;
-    }
+    if (lost < resyncWords || heard.length < resyncWords) return -1;
+    const run = heard.slice(-resyncWords), here = rankOf(pos);
+    // Words that were all just read mean the speaker went back over a line, not forward.
+    const recent = real.slice(Math.max(0, here - 40), here + 1).map(i => tokens[i].norm);
+    if (run.every(w => recent.some(t => similar(t, w)))) return -1;
+    for (let r = here + 1; r < real.length && r <= here + resyncReach; r++) if (runEndsAt(run, r)) return real[r];
     return -1;
   }
 
   function step(w) {
-    const prev = recent[recent.length - 1];
-    recent = [...recent, w].slice(-3);
-    let j = nearby(w, prev);
-    if (j < 0) j = resync();
-    if (j >= 0) pos = j;
+    heard = [...heard, w].slice(-8);
+    let j = nearby(w);
+    if (j < 0) { lost++; j = resync(); }
+    if (j >= 0) { pos = j; lost = 0; }
   }
 
   return {
     feed(spoken) { words(spoken).forEach(step); return pos; },
-    reset() { pos = -1; recent = []; },
+    reset() { pos = -1; heard = []; lost = 0; },
     get pos() { return pos; },
   };
 }
 
-// Speech recognizers resend the whole utterance on every update (and revise words as they go).
-// This feeds the follower each spoken word once, by its place in the session's results.
+// Speech recognizers resend the whole utterance on every update and revise words as they go.
+// This feeds the follower each spoken word once: new words, plus a revision of one of the last
+// two words (e.g. "cam" becoming "camera"). Revisions further back are ignored, so a corrected
+// word from a sentence already read can't push the highlight ahead.
 // `results` is the session's transcripts, one string per result index.
 export function createTranscriptTracker(follower) {
   let seen = [];
@@ -70,10 +112,14 @@ export function createTranscriptTracker(follower) {
     update(results) {
       let prev = [];
       results.forEach((text, i) => {
-        const ws = words(text), had = seen[i] || (seen[i] = []);
+        const ws = words(text), had = seen[i] || [];
         // Some recognizers (Android) repeat the earlier result at the start of the next one.
         const skip = prev.length && prev.every((w, k) => ws[k] === w) ? prev.length : 0;
-        ws.forEach((w, k) => { if (k >= skip && had[k] !== w) { had[k] = w; follower.feed(w); } });
+        ws.forEach((w, k) => {
+          if (k < skip) return;
+          if (k >= had.length || (had[k] !== w && k >= ws.length - 2)) follower.feed(w);
+        });
+        seen[i] = ws;
         prev = ws;
       });
       return follower.pos;

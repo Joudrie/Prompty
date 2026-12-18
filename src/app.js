@@ -7,6 +7,7 @@ const store = {
   get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
 };
+const MIN_SIZE = 14, MAX_SIZE = 64, READ_AT = 0.28;   // text sizes in px; reading line position in the script area
 const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 
 export const state = {
@@ -15,7 +16,7 @@ export const state = {
   quality: QUALITIES.some(q => q.id === store.get('tp-quality')) ? store.get('tp-quality') : '1080p',
   fps: store.get('tp-fps') === '60' ? 60 : 30,
   speed: num(store.get('tp-speed'), 30, 0, 100),   // slider 0–100
-  size: num(store.get('tp-size'), 30, 18, 64),
+  size: num(store.get('tp-size'), 30, MIN_SIZE, MAX_SIZE),
   manual: true,
 };
 
@@ -90,7 +91,7 @@ const center = w => w.offsetTop + w.offsetHeight / 2;
 const startY = () => spans.length ? center(spans[0]) : 0;    // first word on the reading line
 const endY = () => spans.length ? center(spans[spans.length - 1]) : 0;   // last word on the reading line
 
-function place() { $('text').style.transform = `translateY(${$('prompt').clientHeight * 0.45 - y}px)`; }
+function place() { $('text').style.transform = `translateY(${$('prompt').clientHeight * READ_AT - y}px)`; }
 
 // Move the script so word i sits on the reading line (eased in the frame loop).
 export function scrollToWord(i) {
@@ -318,10 +319,15 @@ $('close').onclick = () => { if (state.recording) return; closeCam(); show('setu
 
 $('speed').oninput = () => { state.speed = +$('speed').value; showSettings(); };
 
-function resize(d) {
+function resize(d) { setSize(state.size + d); }
+
+// Changes the text size and keeps your place in the script.
+function setSize(px) {
+  px = Math.round(Math.min(MAX_SIZE, Math.max(MIN_SIZE, px)));
+  if (px === state.size) return;
   const atStart = Math.abs(y - startY()) < 1;
   const before = $('text').offsetHeight || 1, ratio = y / before;
-  state.size = Math.min(64, Math.max(18, state.size + d)); showSettings();
+  state.size = px; showSettings();
   if (atStart) y = startY();
   else if (!state.manual && follower?.pos >= 0) { scrollToWord(follower.pos); y = targetY; }
   else y = ratio * $('text').offsetHeight;
@@ -329,6 +335,17 @@ function resize(d) {
 }
 $('smaller').onclick = () => resize(-2);
 $('bigger').onclick = () => resize(2);
+
+// Pinch the script to resize it, like zooming a photo.
+let pinch = null;
+const spread = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+$('prompt').addEventListener('touchstart', e => {
+  if (e.touches.length === 2) { pinch = { d: spread(e.touches) || 1, size: state.size }; e.preventDefault(); }
+}, { passive: false });
+$('prompt').addEventListener('touchmove', e => {
+  if (pinch && e.touches.length === 2) { setSize(pinch.size * spread(e.touches) / pinch.d); e.preventDefault(); }
+}, { passive: false });
+$('prompt').addEventListener('touchend', e => { if (e.touches.length < 2) pinch = null; });
 
 // ---------- recording ----------
 function countdown(n) {

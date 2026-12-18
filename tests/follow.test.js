@@ -118,17 +118,17 @@ test('follower keeps the previous word across separate feeds', () => {
   assert.equal(f.feed('world'), 3);
 });
 
-test('re-syncs when three spoken words in a row match far ahead', () => {
-  const words = Array.from({ length: 46 }, (_, i) => 'word' + i);
+test('re-syncs when four spoken words in a row match far ahead', () => {
+  const words = Array.from({ length: 46 }, (_, i) => 'w' + i);   // short, so no two are near-matches
   const f = follow(words.join(' '));
   for (let i = 0; i <= 4; i++) f.feed(words[i]);
   assert.equal(f.pos, 4);
-  f.feed('word20'); f.feed('word21');
+  f.feed('w20'); f.feed('w21'); f.feed('w22');
   assert.equal(f.pos, 4);
-  f.feed('word22');
-  assert.equal(f.pos, 22);
-  f.feed('word23');
+  f.feed('w23');
   assert.equal(f.pos, 23);
+  f.feed('w24');
+  assert.equal(f.pos, 24);
 });
 
 test('re-sync does not leap more than 60 words on an ad-libbed phrase', () => {
@@ -150,4 +150,65 @@ test('tracker skips text a result repeats from the result before it', () => {
   const t = createTranscriptTracker(follow('so today I want to talk about why today matters'));
   assert.equal(t.update(['so today I want']), 3);
   assert.equal(t.update(['so today I want', 'so today I want to talk']), 5);
+});
+
+// ---- Real speech with repeated lines: Mark Antony's funeral speech ----
+import fs from 'node:fs';
+const ANTONY = fs.readFileSync(new URL('./fixtures/antony.txt', import.meta.url), 'utf8');
+
+// Reads the speech line by line the way a recognizer reports it: one result per line,
+// growing word by word. `variants(words, line)` returns the transcripts sent at each step.
+function readAloud({ variants = ws => [ws.join(' ')], drop = () => false } = {}) {
+  const tokens = tokenize(ANTONY);
+  const real = tokens.map((t, i) => i).filter(i => tokens[i].norm);
+  const f = createFollower(tokens), t = createTranscriptTracker(f);
+  let idx = 0, worstAhead = 0, results = [];
+  ANTONY.split('\n').filter(Boolean).forEach((line, n) => {
+    const ws = line.split(/\s+/).filter(w => normalize(w));
+    const out = [];
+    ws.forEach((w, k) => {
+      if (!drop(idx + k)) out.push(w.replace(/honourable/gi, 'honorable').replace(/answer'd/gi, 'answered'));
+      for (const v of variants(out.slice(), n)) {
+        const pos = t.update([...results, v]);
+        worstAhead = Math.max(worstAhead, real.indexOf(pos) - (idx + k));
+      }
+    });
+    results.push(out.join(' '));
+    idx += ws.length;
+  });
+  return { worstAhead, end: real.indexOf(f.pos), last: real.length - 1 };
+}
+
+test('follows the Antony speech read straight through', () => {
+  const r = readAloud();
+  assert.equal(r.worstAhead, 0);
+  assert.equal(r.end, r.last);
+});
+
+test('revised earlier words in a transcript never push the highlight ahead', () => {
+  const r = readAloud({ variants: ws => [ws.join(' '), ws.map((w, i) => (i === 0 ? w + 's' : w)).join(' '), ws.join(' ')] });
+  assert.ok(r.worstAhead <= 1, `jumped ${r.worstAhead} words ahead`);
+  assert.equal(r.end, r.last);
+});
+
+test('saying a line twice does not skip to where it repeats later', () => {
+  const r = readAloud({ variants: (ws, n) => (n === 14 && ws.length === 6 ? [ws.join(' ') + ' ' + ws.join(' ')] : [ws.join(' ')]) });
+  assert.ok(r.worstAhead <= 1, `jumped ${r.worstAhead} words ahead`);
+  assert.equal(r.end, r.last);
+});
+
+test('every line re-read once still never skips ahead', () => {
+  const r = readAloud({ variants: ws => [ws.join(' '), ws.join(' ') + ' ' + ws.join(' ')] });
+  assert.ok(r.worstAhead <= 1, `jumped ${r.worstAhead} words ahead`);
+});
+
+test('words the recognizer misses are stepped over without skipping lines', () => {
+  const r = readAloud({ drop: i => i % 9 === 4 });
+  assert.ok(r.worstAhead <= 1, `jumped ${r.worstAhead} words ahead`);
+  assert.ok(r.last - r.end <= 1, `ended at ${r.end} of ${r.last}`);
+});
+
+test('spelling variants match (honorable and honourable)', () => {
+  const f = follow('For Brutus is an honourable man');
+  assert.equal(f.feed('for brutus is an honorable man'), 5);
 });

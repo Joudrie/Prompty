@@ -270,6 +270,61 @@ async function iphoneLengthFlow() {
   await page.close();
 }
 
+async function readingFlow() {
+  // Small phone, vertical take: Save must still be on screen and tappable.
+  let page = await newPage(null, { width: 320, height: 568 });
+  await openWith(page, 'hello there my friends');
+  await page.click('#formats [data-id="vertical"]');
+  await recordFor(page, 4000);
+  await sleep(500);
+  const saveOk = await page.evaluate(() => {
+    const b = document.getElementById('save').getBoundingClientRect();
+    const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+    return b.bottom <= innerHeight && !!hit && document.getElementById('save').contains(hit);
+  });
+  check('Save video is visible and tappable after a vertical take', saveOk);
+  await page.close();
+
+  // Lots of the script is visible ahead of the reading line.
+  page = await newPage();
+  await openWith(page, LONG);
+  const room = await page.evaluate(() => {
+    const p = document.getElementById('prompt').getBoundingClientRect(), l = document.getElementById('line').getBoundingClientRect();
+    return { below: p.bottom - l.top, height: p.height };
+  });
+  check('the script area is at least half the screen', room.height >= 844 * 0.5 - 1, `${room.height}px`);
+  check('most of the script area shows what comes next', room.below >= room.height * 0.65, JSON.stringify(room));
+
+  // Text can go small to see more at once, and size controls stay during a take.
+  for (let i = 0; i < 12; i++) await page.click('#smaller');
+  const small = await page.evaluate(() => parseFloat(getComputedStyle(document.getElementById('col')).fontSize));
+  check('text can be made small (14px)', small === 14, `${small}px`);
+  await page.click('#rec');
+  await sleep(400);
+  check('text size buttons stay during a take', await page.isVisible('#bigger'));
+  await page.click('#rec');
+  await page.close();
+
+  // Pinch on the script to resize it.
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, permissions: ['camera', 'microphone'] });
+  page = await ctx.newPage();
+  await page.goto(URL);
+  await openWith(page, LONG);
+  const sizeOf = () => page.evaluate(() => parseFloat(getComputedStyle(document.getElementById('col')).fontSize));
+  const before = await sizeOf();
+  await page.evaluate(() => {
+    const el = document.getElementById('prompt');
+    const t = (id, x, y) => new Touch({ identifier: id, target: el, clientX: x, clientY: y });
+    const fire = (type, a, b) => el.dispatchEvent(new TouchEvent(type, { touches: a ? [a, b] : [], changedTouches: a ? [a, b] : [], bubbles: true, cancelable: true }));
+    fire('touchstart', t(1, 150, 300), t(2, 240, 300));
+    fire('touchmove', t(1, 100, 300), t(2, 290, 300));
+    fire('touchend');
+  });
+  const after = await sizeOf();
+  check('pinching out on the script makes the text bigger', after > before + 10, `${before} -> ${after}`);
+  await ctx.close();
+}
+
 async function polishFlow() {
   // Script screen shows how long the script is.
   let page = await newPage();
@@ -473,6 +528,7 @@ async function bugFlow() {
 }
 
 try {
+  await readingFlow();
   await bugFlow();
   await iphoneLengthFlow();
   await polishFlow();

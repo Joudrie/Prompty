@@ -9,7 +9,8 @@ A free teleprompter for content creators. No account, no subscription, nothing u
 4. Choose how the script moves:
    - **Speed bar** at the top: drag from slow to fast. Scrolling starts after the 3-2-1 countdown. Tap the script to pause, tap again to carry on.
    - **Voice**: the word you're saying lights up and the script keeps pace with you. Slow down, pause for effect, skip a word or ad-lib, and it waits for you.
-5. Record, then save or share the video. The script is never in the video.
+5. Pinch the script (or use the small and big **A** buttons) to change the text size. Go small to see more of what's coming.
+6. Record, then save or share the video. The script is never in the video.
 
 ## Put it online for free (GitHub Pages)
 

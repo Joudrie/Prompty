@@ -90,16 +90,17 @@
   #voicenote:empty,#camnote:empty{display:none}
 
   /* The script: a narrow column near the lens, fading out top and bottom. */
-  #prompt{position:relative;flex:0 0 40%;overflow:hidden;cursor:pointer;
-    background:linear-gradient(#0008,#0006 75%,#0000);
-    -webkit-mask-image:linear-gradient(#0000,#000 14%,#000 72%,#0000);mask-image:linear-gradient(#0000,#000 14%,#000 72%,#0000)}
+  /* Reading line near the top (close to the lens); most of the area shows what's coming. */
+  #prompt{position:relative;flex:0 0 52%;overflow:hidden;cursor:pointer;touch-action:pan-x pan-y;
+    background:linear-gradient(#0009,#0007 80%,#0000);
+    -webkit-mask-image:linear-gradient(#0000,#000 7%,#000 88%,#0000);mask-image:linear-gradient(#0000,#000 7%,#000 88%,#0000)}
   #col{position:relative;height:100%;max-width:22em;margin:0 auto;font-size:30px}
-  #text{position:relative;padding:0 28px;font-weight:650;line-height:1.24;letter-spacing:-.012em;white-space:pre-wrap;text-shadow:0 1px 2px rgba(0,0,0,.6);will-change:transform}
+  #text{position:relative;padding:0 22px 0 26px;font-weight:650;line-height:1.24;letter-spacing:-.012em;white-space:pre-wrap;text-shadow:0 1px 2px rgba(0,0,0,.6);will-change:transform}
   #text .w{transition:color .2s,opacity .25s}
   #text .w.said{opacity:.38}
   #text .w.now{color:var(--cue);opacity:1}
-  #line{position:absolute;top:45%;left:10px;width:0;height:0;margin-top:-7px;border:7px solid transparent;border-left:9px solid var(--cue);border-right:0;pointer-events:none}
-  #paused{position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:8px;height:38px;padding:0 16px;border-radius:19px;font-size:15px;font-weight:600;pointer-events:none}
+  #line{position:absolute;top:28%;left:10px;width:0;height:0;margin-top:-7px;border:7px solid transparent;border-left:9px solid var(--cue);border-right:0;pointer-events:none}
+  #paused{position:absolute;left:50%;top:60%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:8px;height:38px;padding:0 16px;border-radius:19px;font-size:15px;font-weight:600;pointer-events:none}
 
   #count{position:absolute;left:0;right:0;top:46%;bottom:22%;z-index:3;display:none;align-items:center;justify-content:center;font:800 120px/1 var(--round);color:#fff;text-shadow:0 4px 30px rgba(0,0,0,.5);pointer-events:none}
 
@@ -125,7 +126,7 @@
   .size small{font-size:13px}.size big{font-size:18px}
 
   /* While recording, everything but Stop, the clock and the speed/voice row steps aside. */
-  #stage.recording #close,#stage.recording #formats,#stage.recording #quality,#stage.recording .size{visibility:hidden}
+  #stage.recording #close,#stage.recording #formats,#stage.recording #quality{visibility:hidden}
   #stage.recording #formats{display:none}
 
   /* Phone on its side: one row of controls, the script takes the middle. */
@@ -148,8 +149,9 @@
 
   /* ---------- Take screen ---------- */
   #done{position:fixed;inset:0;display:none;flex-direction:column;gap:14px;padding:calc(var(--safe-t) + 16px) 20px calc(var(--safe-b) + 18px);max-width:640px;margin:0 auto}
-  .take{flex:1;min-height:0;display:grid;place-items:center}
-  #play{max-width:100%;max-height:100%;border-radius:18px;background:#111}
+  /* The take always fits above the buttons, whatever its shape. */
+  .take{position:relative;flex:1;min-height:120px}
+  #play{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:none}
   #info{text-align:center;color:var(--dim);font-size:14px}
   #doneerr{text-align:center;color:#ff8a80;font-size:14px}
   #doneerr:empty{display:none}
