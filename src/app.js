@@ -314,7 +314,7 @@ async function keepAwake() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     // Phones pause the camera in the background; finish the take rather than record a frozen picture.
-    if (recorder && recorder.state === 'recording' && !stopping) { logTake('app went to the background', true); if (countTimer) cancelTake(); else stopTake(); }
+    if (state.recording && !stopping) { logTake('app went to the background', true); if (countTimer) cancelTake(); else stopTake(); }
     return;
   }
   if (stream) { keepAwake(); cam.play().catch(() => {}); }   // the browser drops the lock when you switch apps
@@ -359,10 +359,10 @@ function stopCountdown() {
 
 function closeCam() {
   camGen++;
-  stopping = false;
+  stopping = false; endTake = null; clearTimeout(stopTimer);
   stopCountdown();
   clearInterval(tick); scrolling = false; drawing = false; setPaused(false);
-  if (recorder && recorder.state !== 'inactive') { recorder.onstop = null; recorder.stop(); }
+  if (recorder && recorder.state !== 'inactive') { recorder.onstop = null; try { recorder.stop(); } catch {} }
   releaseCapture();
   stream?.getTracks().forEach(t => t.stop()); stream = null;
   lock?.release?.(); lock = null;
@@ -429,16 +429,30 @@ function releaseCapture() {
   capture = null;
 }
 
+// Stop always ends the take. The browser is asked to finish the recording and normally says
+// "stopped" within a moment, with the last of the video. iPhone Safari sometimes never does
+// (seen when voice follow and the recording fight over the microphone), which used to leave
+// the Stop button dead and the take lost. So the wait is short, and a second tap skips it:
+// the take is then made from what has arrived, which is everything but the last second or so.
+const STOP_WAIT = 2500;   // ms
+let endTake = null, stopTimer = null, stopAsked = 0;
 function stopTake() {
-  if (stopping || !recorder || recorder.state !== 'recording') return;
-  stopping = true;
-  recorder.stop();   // finish() runs when the last data arrives
+  if (!endTake) return;
+  if (stopping) { if (Date.now() - stopAsked > 500) endTake(true); return; }   // not a double tap: you mean it
+  stopping = true; stopAsked = Date.now();
+  $('rec').setAttribute('aria-label', 'Stopping');
+  try {
+    if (recorder.state === 'inactive') throw 0;
+    recorder.stop();   // the take ends when the last data arrives
+    stopTimer = setTimeout(() => endTake?.(true), STOP_WAIT);
+  } catch { endTake(true); }
 }
 
 // A tap during the 3-2-1 calls the take off and stays on the camera.
 function cancelTake() {
   const r = recorder;
-  r.onstop = null; r.ondataavailable = null;
+  r.onstop = null; r.ondataavailable = null; r.onerror = null;
+  endTake = null; clearTimeout(stopTimer);
   try { r.stop(); } catch {}
   stopCountdown();
   clearInterval(tick);
@@ -452,10 +466,8 @@ function cancelTake() {
 }
 
 $('rec').onclick = async () => {
-  if (stopping) return;
-  if (countTimer && recorder?.state === 'recording') { cancelTake(); return; }
-  if (recorder && recorder.state === 'recording') { stopTake(); return; }
-  if (countTimer || !stream) return;
+  if (state.recording) { if (countTimer && !stopping) cancelTake(); else stopTake(); return; }
+  if (stopping || countTimer || !stream) return;
   // H.264 MP4 first: it plays in Photos, QuickTime and every upload tool.
   const type = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=avc1,opus', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm']
     .find(t => MediaRecorder.isTypeSupported(t)) || '';
@@ -480,8 +492,20 @@ $('rec').onclick = async () => {
   } else camNote('No microphone found, so this take will have no sound.');
   recorder = new MediaRecorder(rs, { mimeType: type || undefined, videoBitsPerSecond: qual().bitrate, audioBitsPerSecond: 192e3 });
   const me = recorder;
-  recorder.ondataavailable = e => e.data.size && myChunks.push(e.data);
-  recorder.onstop = () => finish(me, myChunks);
+  let lastData = Date.now(), stalled = false;
+  recorder.ondataavailable = e => { if (e.data.size) { myChunks.push(e.data); lastData = Date.now(); } };
+  endTake = forced => {
+    endTake = null; clearTimeout(stopTimer);
+    me.onstop = me.ondataavailable = me.onerror = null;
+    if (forced) logTake('the browser never confirmed the end of the recording, so the last second may be missing', true);
+    finish(me, myChunks);
+  };
+  recorder.onstop = () => endTake?.(false);
+  // An error is normally followed by "stopped"; if not, the take still ends.
+  recorder.onerror = e => {
+    logTake(`recorder error: ${e.error?.name || e.error?.message || 'unknown'}`, true);
+    if (!stopping) { stopping = true; stopTimer = setTimeout(() => endTake?.(true), STOP_WAIT); }
+  };
   takeLog = []; takeTrouble = false; stallLogged = false; noPicture = false;
   takeStart = Date.now();
   state.recording = true; renderControls();
@@ -496,7 +520,12 @@ $('rec').onclick = async () => {
   $('rec').classList.add('on'); $('timer').classList.add('on');
   $('rec').setAttribute('aria-label', 'Stop recording');
   takeFormat = fmt();
-  tick = setInterval(() => { $('clock').textContent = formatClock((Date.now() - takeStart) / 1000); }, 250);
+  const lost = 'The recording has stopped saving. Tap stop, check the take, and record again.';
+  tick = setInterval(() => {
+    $('clock').textContent = formatClock((Date.now() - takeStart) / 1000);
+    // In pieces, video arrives every second. Nothing for a while means the take isn't growing.
+    if (ext === 'mp4' && !stalled && !stopping && Date.now() - lastData > 6000) { stalled = true; logTake('the recording stopped saving', true); camNote(lost); }
+  }, 250);
   if (await countdown(3) && state.recording) scrolling = true;
 };
 
@@ -511,24 +540,33 @@ async function finish(rec, parts) {
   const q = `${state.quality === '4k' ? '4K' : state.quality}`;
   let take = new Blob(parts, { type: rec.mimeType || 'video/' + ext });
   chunks = [];
-  closeCam();
-  releaseTake();
+  // Whatever goes wrong while the camera closes, the take screen must still come up.
+  try { closeCam(); } catch (e) { logTake(`trouble closing the camera: ${e.message || e.name}`, true); }
+  try { releaseTake(); } catch {}
   const gen = finishGen;
   $('doneerr').textContent = '';
-  $('takelog').textContent = takeTrouble ? `Picture trouble in this take: ${takeLog.join(' · ')}` : '';
+  $('takelog').textContent = takeTrouble ? `Trouble in this take: ${takeLog.join(' · ')}` : '';
   $('info').textContent = 'Finishing your video…';
   $('save').disabled = true;
   show('done');
-  if (ext === 'mp4') {
+  let empty = !take.size;
+  if (!empty && ext === 'mp4') {
     // Recorded in pieces (see recorder.start below); join them into one ordinary MP4.
     try { take = await remuxToMp4(take, await loadMediabunny()); }
     catch (e) {
       // Still repair iPhone's nonsense frame length, so the pieces play and show the right length.
       try { take = await repairPieces(take); } catch {}
-      if (gen === finishGen) $('doneerr').textContent = `Couldn't join the video into one file (${e.message || e.name}). It should still play and save, but check it before you post.`;
+      if (e.empty) empty = true;
+      else if (gen === finishGen) $('doneerr').textContent = `Couldn't join the video into one file (${e.message || e.name}). It should still play and save, but check it before you post.`;
     }
   }
   if (gen !== finishGen) return;   // you moved on (Record again, Edit script) while it finished
+  if (empty) {
+    // Never offer an empty file as if it were a take.
+    $('info').textContent = 'Nothing was recorded';
+    $('doneerr').textContent = 'The phone never handed over any video for this take. Record again. If it keeps happening, close other apps that use the camera or microphone, and switch voice follow off.';
+    return;
+  }
   blob = take;
   playUrl = URL.createObjectURL(blob);
   $('play').src = playUrl;
@@ -584,6 +622,11 @@ function listen() {
       setVoice(false);
     } else if (e.error === 'language-not-supported') {
       $('voicenote').textContent = `Voice follow doesn't support ${r.lang} in this browser, so the speed slider is back.`;
+      setVoice(false);
+    } else if (e.error === 'audio-capture' && state.recording) {
+      // The phone won't share the microphone between listening and recording. The take matters
+      // more: stop asking for it at once and carry on with steady scrolling.
+      $('voicenote').textContent = "Voice follow couldn't share the microphone with the recording, so the speed slider is back.";
       setVoice(false);
     } else if (e.error === 'network' || e.error === 'audio-capture') {
       // Back off, and give up after a few tries in a row with nothing heard.

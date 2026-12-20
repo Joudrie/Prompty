@@ -100,7 +100,8 @@
   #prompt{position:relative;flex:0 0 52%;overflow:hidden;cursor:pointer;touch-action:pan-x pan-y;
     background:linear-gradient(#0009,#0007 80%,#0000);
     -webkit-mask-image:linear-gradient(#0000,#000 7%,#000 88%,#0000);mask-image:linear-gradient(#0000,#000 7%,#000 88%,#0000)}
-  #col{position:relative;height:100%;max-width:22em;margin:0 auto;font-size:30px}
+  /* A readable line length on a big screen; on a phone, small text gets the whole width. */
+  #col{position:relative;height:100%;max-width:max(22em,min(100%,560px));margin:0 auto;font-size:30px}
   #text{position:relative;padding:0 22px 0 26px;font-weight:650;line-height:1.24;letter-spacing:-.012em;white-space:pre-wrap;text-shadow:0 1px 2px rgba(0,0,0,.6);will-change:transform}
   #text .w{transition:color .2s,opacity .25s}
   #text .w.said{opacity:.38}
@@ -152,7 +153,7 @@
     #rec{width:60px;height:60px;border-width:3px}
     #rec i{width:46px;height:46px}
     #rec.on i{width:22px;height:22px}
-    #col{max-width:24em}
+    #col{max-width:max(24em,min(100%,640px))}
   }
 
   /* ---------- Take screen ---------- */

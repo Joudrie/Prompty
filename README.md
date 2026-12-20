@@ -28,7 +28,9 @@ Voice follow uses the speech recognition built into your browser, so it's free, 
 
 It listens to the words as they come in (not just finished sentences) and places you by the last few words you said, so a word the phone mishears or misses doesn't hold the script back.
 
-On some phones, listening and recording the microphone at the same time can be unreliable: the highlight may stop moving, or the take's sound may go quiet. Prompty shows a warning if the microphone goes quiet during a take. Android may also play a short beep each time voice follow restarts after a pause, and that beep can end up in the video. If either happens, switch voice follow off and use the speed bar. Manual mode always works.
+On some phones, listening and recording the microphone at the same time can be unreliable: the highlight may stop moving, or the take's sound may go quiet. Prompty shows a warning if the microphone goes quiet during a take. Android may also play a short beep each time voice follow restarts after a pause, and that beep can end up in the video. If either happens, switch voice follow off and use the speed bar. Manual mode always works. If voice follow can't get the microphone while you're recording, it switches itself off and the speed bar comes back, so the take is never held up.
+
+Stop always ends the take: if the phone doesn't confirm the recording has finished within a couple of seconds (or you tap Stop a second time), the video is made from what was recorded so far and the take screen says so.
 
 Pick your format and hold the phone the way you'll film before you hit record. Rotating the phone mid-take keeps the video's shape and size, but the picture can turn soft.
 

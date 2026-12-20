@@ -475,6 +475,96 @@ async function settingsFlow() {
   await page.context().close();
 }
 
+async function stuckStopFlow() {
+  // iPhone Safari sometimes never confirms that a recording has ended (seen when voice follow
+  // and the recording fight over the microphone). Stop must still stop, and keep the take.
+  for (const [how, stop] of [['never confirms the end', 'stop() {}'], ['refuses to stop', "stop() { throw new DOMException('no', 'InvalidStateError'); }"]]) {
+    const page = await newPage(`(() => {
+      const MR = window.MediaRecorder; window.__pieces = 0;
+      window.MediaRecorder = class extends MR { constructor(s, o) { super(s, o); this.addEventListener('dataavailable', () => window.__pieces++); } ${stop} };
+      window.MediaRecorder.isTypeSupported = t => MR.isTypeSupported(t);
+    })();`);
+    await openWith(page, 'hello there my friends');
+    await page.click('#rec');
+    await page.waitForFunction(() => window.__pieces >= 4, null, { timeout: 20000 });   // some video has arrived
+    await page.click('#rec');
+    const done = await page.waitForSelector('#done', { state: 'visible', timeout: 6000 }).then(() => true, () => false);
+    check(`a recorder that ${how}: Stop still ends the take`, done);
+    if (done) {
+      await page.waitForFunction(() => !document.getElementById('save').disabled, null, { timeout: 15000 });
+      check(`a recorder that ${how}: the take plays`, await page.waitForFunction(() => document.getElementById('play').videoWidth > 0, null, { timeout: 10000 }).then(() => true, () => false),
+        await page.evaluate(() => [document.getElementById('doneerr').textContent, document.getElementById('info').textContent, document.getElementById('play').error?.message, document.getElementById('play').readyState].join(' | ')));
+      check(`a recorder that ${how}: the take screen says what happened`, ((await page.textContent('#takelog')) || '').includes('never confirmed'), await page.textContent('#takelog'));
+      await page.click('#again');
+      await page.waitForSelector('#stage', { state: 'visible' });
+      check(`a recorder that ${how}: you can record again`, (await page.getAttribute('#rec', 'aria-label')) === 'Record');
+    }
+    await page.context().close();
+  }
+
+  // A second tap on Stop doesn't wait for the browser at all.
+  const page = await newPage(`(() => {
+    const MR = window.MediaRecorder;
+    window.MediaRecorder = class extends MR { stop() {} };
+    window.MediaRecorder.isTypeSupported = t => MR.isTypeSupported(t);
+  })();`);
+  await openWith(page, 'hello there my friends');
+  await page.click('#rec');
+  await sleep(4500);
+  await page.click('#rec'); await sleep(700); await page.click('#rec');
+  check('a second tap on Stop ends the take at once', await page.waitForSelector('#done', { state: 'visible', timeout: 800 }).then(() => true, () => false));
+  await page.context().close();
+
+  // A take the browser never handed any video for is not offered as a file.
+  const none = await newPage(`(() => {
+    const MR = window.MediaRecorder;
+    window.MediaRecorder = class extends MR { start() { super.start(); } stop() {} };
+    window.MediaRecorder.isTypeSupported = t => MR.isTypeSupported(t);
+  })();`);
+  await openWith(none, 'hello there my friends');
+  await none.click('#rec');
+  await sleep(3600);
+  await none.click('#rec');
+  check('a take with no video still ends', await none.waitForSelector('#done', { state: 'visible', timeout: 6000 }).then(() => true, () => false));
+  await sleep(1500);
+  check('a take with no video is not offered to save', await none.isDisabled('#save') && (await none.textContent('#info')) === 'Nothing was recorded', await none.textContent('#info'));
+  check('and says what to do', ((await none.textContent('#doneerr')) || '').includes('Record again'));
+  await none.click('#again');
+  check('and you can record again', await none.waitForSelector('#stage', { state: 'visible', timeout: 6000 }).then(() => true, () => false));
+  await none.context().close();
+
+  // Voice follow that can't get the microphone during a take gives way to the recording at
+  // once, instead of trying again and again while the camera is rolling.
+  const v = await newPage(() => {
+    window.__sr = [];
+    window.SpeechRecognition = class {
+      constructor() { window.__sr.push(this); }
+      start() { if (window.__srFail) setTimeout(() => { this.onerror?.({ error: 'audio-capture' }); this.onend?.(); }, 10); }
+      stop() {} abort() {}
+    };
+  });
+  await openWith(v, 'hello there my friends this is a longer script to read out loud');
+  await v.click('#voice');
+  await v.evaluate(() => { window.__srFail = true; });
+  await v.click('#rec');
+  await sleep(1500);
+  check('voice follow gives way to the recording when the microphone is refused', (await v.getAttribute('#voice', 'aria-checked')) === 'false' && await v.isVisible('#speed'), await v.textContent('#voicenote'));
+  check('and says so', ((await v.textContent('#voicenote')) || '').includes('recording'), await v.textContent('#voicenote'));
+  check('and does not keep trying', (await v.evaluate(() => window.__sr.length)) <= 3, `${await v.evaluate(() => window.__sr.length)} recognizers`);
+  await sleep(2800);
+  await v.click('#rec');
+  check('the take still ends normally', await v.waitForSelector('#done', { state: 'visible', timeout: 6000 }).then(() => true, () => false));
+  await v.context().close();
+
+  // Small text uses the whole width of the phone, so more of the script is on screen.
+  const w = await newPage();
+  await openWith(w, 'hello there my friends '.repeat(30));
+  for (let i = 0; i < 12; i++) await w.click('#smaller');
+  const wide = await w.evaluate(() => ({ col: document.getElementById('col').getBoundingClientRect().width, all: document.getElementById('prompt').clientWidth, size: parseFloat(getComputedStyle(document.getElementById('col')).fontSize) }));
+  check('small text fills the width of the phone', wide.size <= 16 && wide.col >= wide.all - 1, JSON.stringify(wide));
+  await w.context().close();
+}
+
 async function installFlow() {
   // On an iPhone the first screen offers "Add to Home Screen" and shows the steps for that iOS.
   const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1';
@@ -789,21 +879,10 @@ async function bugFlow() {
   await page.close();
 }
 
+// Run one flow on its own with ONLY=<name>, e.g. ONLY=voiceFlow node tests/e2e.mjs
+const flows = { installFlow, updateFlow, captureGcFlow, freezeFlow, stuckStopFlow, settingsFlow, joinFailureFlow, readingFlow, bugFlow, iphoneLengthFlow, polishFlow, manualFlow, robustnessFlow, tapFlow, voiceFlow };
 try {
-  await installFlow();
-  await updateFlow();
-  await captureGcFlow();
-  await freezeFlow();
-  await settingsFlow();
-  await joinFailureFlow();
-  await readingFlow();
-  await bugFlow();
-  await iphoneLengthFlow();
-  await polishFlow();
-  await manualFlow();
-  await robustnessFlow();
-  await tapFlow();
-  await voiceFlow();
+  for (const [name, flow] of Object.entries(flows)) if (!process.env.ONLY || process.env.ONLY === name) await flow();
 } catch (e) {
   check('run without exceptions', false, e.stack);
 } finally {

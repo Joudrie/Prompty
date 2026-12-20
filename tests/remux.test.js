@@ -160,3 +160,16 @@ test('pieces whose sound overlaps still join', async () => {
   assert.equal(d.frames, FRAMES);
   assert.ok(Math.abs(d.sound - LENGTH) < 0.2, `sound runs ${d.sound}`);
 });
+
+test('a recording with only its opening and no frames is reported as empty, not joined into an empty file', async () => {
+  const firstPiece = boxes(PIECES).find(b => b.type === 'moof').o;
+  await assert.rejects(remuxToMp4(new Blob([PIECES.slice(0, firstPiece)]), lib), e => e.empty === true);
+});
+
+test('a take cut off without its ending still joins from the pieces that arrived', async () => {
+  const pieces = boxes(PIECES).filter(b => b.type === 'moof');
+  const cut = pieces[pieces.length - 3].o;   // the last three pieces never arrived
+  const d = await describe(await remuxToMp4(new Blob([PIECES.slice(0, cut)]), lib));
+  assert.ok(d.frames > FRAMES * 0.6 && d.frames < FRAMES, `${d.frames} frames`);
+  assert.ok(Math.abs(d.duration - d.frames / FRAMES * LENGTH) < 0.5, `${d.duration}s for ${d.frames} frames`);
+});

@@ -163,6 +163,8 @@ export async function remuxToMp4(blob, lib, { sealAt } = {}) {
     await t.source.add(fixed, t.meta);
     t.meta = undefined;   // the decoder details only go with the first packet
   }
+  // Only the start of a file and no frames: nothing to show, and saying so beats an empty video.
+  if (!tracks[0].started) throw Object.assign(new Error('no picture was recorded'), { empty: true });
   await output.finalize();
   return out.blob('video/mp4');
 }
