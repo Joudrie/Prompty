@@ -63,6 +63,7 @@ $('paste').onclick = async () => {
 
 // ---------- prompter text ----------
 const pxPerSec = () => 15 + state.speed / 100 * 185;
+const SPEED_STEP = 5;   // what one tap on − or + changes
 let spans = [];
 
 function renderText() {
@@ -375,7 +376,10 @@ function closeCam() {
 $('go').onclick = openCam;
 $('close').onclick = () => { if (state.recording) return; closeCam(); show('setup'); };
 
-$('speed').oninput = () => { state.speed = +$('speed').value; showSettings(); };
+function setSpeed(v) { state.speed = Math.min(100, Math.max(0, Math.round(v))); showSettings(); }
+$('speed').oninput = () => setSpeed(+$('speed').value);
+$('slower').onclick = () => setSpeed(state.speed - SPEED_STEP);
+$('faster').onclick = () => setSpeed(state.speed + SPEED_STEP);
 
 function resize(d) { setSize(state.size + d); }
 
@@ -474,7 +478,7 @@ $('rec').onclick = async () => {
     mic.onunmute = () => { if ($('camnote').textContent === quiet) camNote(''); };
     if (mic.muted || mic.readyState === 'ended') camNote(quiet);
   } else camNote('No microphone found, so this take will have no sound.');
-  recorder = new MediaRecorder(rs, { mimeType: type || undefined, videoBitsPerSecond: state.quality === '4k' ? 20e6 : 8e6, audioBitsPerSecond: 192e3 });
+  recorder = new MediaRecorder(rs, { mimeType: type || undefined, videoBitsPerSecond: qual().bitrate, audioBitsPerSecond: 192e3 });
   const me = recorder;
   recorder.ondataavailable = e => e.data.size && myChunks.push(e.data);
   recorder.onstop = () => finish(me, myChunks);
@@ -535,7 +539,9 @@ async function finish(rec, parts) {
 
 // ---------- follow my voice ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let voiceOn = store.get('tp-voice', '0') === '1' && !!SR;
+// Steady scrolling is what everyone starts with; following your voice is a choice that is then
+// remembered. (The key is new on purpose: the earlier 'tp-voice' setting no longer counts.)
+let voiceOn = store.get('tp-follow', '0') === '1' && !!SR;
 let follower = null, tracker = null, recog = null, listening = false, restartTimer, heardTimer, marked = -1, failures = 0;
 const MAX_FAILURES = 4;
 const TAP_HINT = 'Tap any word to jump to it.';
@@ -610,7 +616,7 @@ function stopListening() {
 function setVoice(on) {
   voiceOn = on && !!SR;
   if (voiceOn) failures = 0;
-  store.set('tp-voice', voiceOn ? '1' : '0');
+  store.set('tp-follow', voiceOn ? '1' : '0');
   $('voice').setAttribute('aria-checked', voiceOn);
   setManual(!voiceOn);
   if (voiceOn) {

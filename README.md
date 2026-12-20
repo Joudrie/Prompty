@@ -5,10 +5,10 @@ A free teleprompter for content creators. No account, no subscription, nothing u
 1. Paste your script.
 2. Open the camera and pick your format at the bottom of the screen:
    **9:16** Reels, TikTok and Shorts · **16:9** YouTube · **1:1** Square · **4:5** Feed.
-3. Pick your quality with the chip next to the record button (720p, 1080p or 4K at 30 or 60 fps; only what your camera can do is offered).
+3. Pick your quality with the chip next to the record button (720p, 1080p or 4K at 30 or 60 fps; only what your camera can do is offered). It starts on 1080p at 30 fps, recorded at 12 Mbps, with the phone's echo cancelling and noise suppression off so your voice stays full.
 4. Choose how the script moves:
-   - **Speed bar** at the top: drag from slow to fast. Scrolling starts after the 3-2-1 countdown. Tap the script to pause, tap again to carry on.
-   - **Voice**: the word you're saying lights up and the script keeps pace with you. Slow down, pause for effect, skip a word or ad-lib, and it waits for you.
+   - **Speed bar** at the top (what you start with): the script scrolls steadily. Tap **−** or **+** to nudge the speed, or drag the bar. Scrolling starts after the 3-2-1 countdown. Tap the script to pause, tap again to carry on.
+   - **Voice** (optional): the word you're saying lights up and the script keeps pace with you. Slow down, pause for effect, skip a word or ad-lib, and it waits for you. If it loses you, tap the word you're on.
 5. Pinch the script (or use the small and big **A** buttons) to change the text size. Go small to see more of what's coming.
 6. Record, then save or share the video. The script is never in the video.
 
@@ -25,6 +25,8 @@ Open it on your phone. On iPhone, tap Share → **Add to Home Screen** and it op
 ## About voice follow
 
 Voice follow uses the speech recognition built into your browser, so it's free, but the browser sends what it hears to its speech service (Google in Chrome, Apple in Safari). It works best in Chrome on Android and Safari on iPhone. Firefox doesn't support it, and the switch is greyed out there.
+
+It listens to the words as they come in (not just finished sentences) and places you by the last few words you said, so a word the phone mishears or misses doesn't hold the script back.
 
 On some phones, listening and recording the microphone at the same time can be unreliable: the highlight may stop moving, or the take's sound may go quiet. Prompty shows a warning if the microphone goes quiet during a take. Android may also play a short beep each time voice follow restarts after a pause, and that beep can end up in the video. If either happens, switch voice follow off and use the speed bar. Manual mode always works.
 

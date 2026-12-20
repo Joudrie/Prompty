@@ -121,3 +121,42 @@ test('long takes are handed over in stretches and still come out byte-for-byte t
   const inStretches = new Uint8Array(await (await remuxToMp4(pieces, lib, { sealAt: 20000 })).arrayBuffer());
   assert.deepEqual(inStretches, inOne);
 });
+
+// Moves the start time of every piece after the first few back by `ticks`, for one track, so
+// each new piece begins slightly before the previous one ended. A real 4:25 iPhone take had
+// this (a piece starting at 12.4466s after a frame at 12.4483s) and could not be joined.
+function withOverlappingPieces(trackId, ticks, { every = 1 } = {}) {
+  const buf = PIECES.slice(), v = new DataView(buf.buffer);
+  let shifted = 0n, n = 0;
+  for (const moof of boxes(buf).filter(b => b.type === 'moof')) {
+    if (n++ === 0) continue;
+    if ((n - 1) % every === 0) shifted += BigInt(ticks);
+    for (const traf of boxes(buf, moof.o + moof.head, moof.o + moof.size).filter(b => b.type === 'traf')) {
+      const inner = boxes(buf, traf.o + traf.head, traf.o + traf.size);
+      if (v.getUint32(inner.find(b => b.type === 'tfhd').o + 12) !== trackId) continue;
+      const tfdt = inner.find(b => b.type === 'tfdt');
+      v.setBigUint64(tfdt.o + 12, v.getBigUint64(tfdt.o + 12) - BigInt(ticks));   // this piece only
+    }
+  }
+  return new Blob([buf], { type: 'video/mp4' });
+}
+
+test('pieces whose picture overlaps by a hair still join, with every frame in order', async () => {
+  // One frame gap (512 ticks) plus 26 ticks: the new piece starts 1.7 ms before the last frame,
+  // the overlap in the real take.
+  const d = await describe(await remuxToMp4(withOverlappingPieces(1, 538), lib));
+  assertGoodTake(d, 'tiny overlap');
+});
+
+test('pieces whose picture overlaps by several frames still join', async () => {
+  const d = await describe(await remuxToMp4(withOverlappingPieces(1, 1700), lib));   // 110 ms
+  assert.equal(d.frames, FRAMES);
+  assert.ok(d.ordered, 'frames are in order');
+  assert.ok(Math.abs(d.duration - LENGTH) < 0.2, `length is ${d.duration}`);
+});
+
+test('pieces whose sound overlaps still join', async () => {
+  const d = await describe(await remuxToMp4(withOverlappingPieces(2, 2000), lib));   // 42 ms at 48 kHz
+  assert.equal(d.frames, FRAMES);
+  assert.ok(Math.abs(d.sound - LENGTH) < 0.2, `sound runs ${d.sound}`);
+});

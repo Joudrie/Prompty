@@ -55,6 +55,19 @@ async function manualFlow() {
   check('stage opens', true);
   check('script is split into word spans', (await page.locator('#text .w').count()) === script.split(' ').length);
   check('speed slider is visible', await page.isVisible('#speed'));
+  check('steady scrolling is the default', (await page.getAttribute('#voice', 'aria-checked')) === 'false');
+  const speedNow = () => page.evaluate(() => +document.getElementById('speed').value);
+  const s0 = await speedNow();
+  await page.click('#faster'); await page.click('#faster');
+  check('+ speeds the scroll up', (await speedNow()) === s0 + 10, `${s0} -> ${await speedNow()}`);
+  await page.click('#slower');
+  check('− slows it down', (await speedNow()) === s0 + 5);
+  check('the speed is remembered', (await page.evaluate(() => localStorage.getItem('tp-speed'))) === String(s0 + 5));
+  for (let i = 0; i < 30; i++) await page.click('#slower');
+  check('− stops at the slowest speed', (await speedNow()) === 0);
+  await page.evaluate(v => { const s = document.getElementById('speed'); s.value = v; s.dispatchEvent(new Event('input')); }, s0);
+  const big = await page.evaluate(() => ['slower', 'faster'].every(id => { const r = document.getElementById(id).getBoundingClientRect(); return r.width >= 36 && r.height >= 36; }));
+  check('the − and + buttons are big enough to tap', big);
   await sleep(200);
   const gap = await page.evaluate(() => {
     const w = document.querySelector('#text .w').getBoundingClientRect(), l = document.getElementById('line').getBoundingClientRect();
@@ -434,6 +447,34 @@ async function joinFailureFlow() {
   await page.close();
 }
 
+async function settingsFlow() {
+  // What the app asks the phone for: Full HD at 30 frames a second, a high bitrate, and
+  // sound with no echo cancelling or noise suppression (they make voices sound thin).
+  const SPY = `(() => {
+    const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = c => { window.__asked = c; return gum(c); };
+    const MR = window.MediaRecorder;
+    window.MediaRecorder = class extends MR { constructor(s, o) { super(s, o); window.__rec = o; } };
+    window.MediaRecorder.isTypeSupported = t => MR.isTypeSupported(t);
+  })();`;
+  // Someone who had voice follow switched on before this change still starts with steady scrolling.
+  const page = await newPage(SPY + `localStorage.setItem('tp-voice', '1');`);
+  await openWith(page, 'hello there my friends');
+  check('steady scrolling is the default even where voice follow used to be on', (await page.getAttribute('#voice', 'aria-checked')) === 'false' && await page.isVisible('#speed'));
+  const asked = await page.evaluate(() => window.__asked);
+  check('camera is asked for 1080p', asked.video.width.ideal === 1920 && asked.video.height.ideal === 1080, JSON.stringify(asked.video));
+  check('camera is asked for 30 frames a second', asked.video.frameRate.ideal === 30);
+  check('sound is asked for without echo cancelling or noise suppression', asked.audio.echoCancellation === false && asked.audio.noiseSuppression === false, JSON.stringify(asked.audio));
+  await page.click('#rec');
+  await page.waitForFunction(() => window.__rec, null, { timeout: 10000 });
+  const rec = await page.evaluate(() => window.__rec);
+  check('video is recorded at about 12 Mbps', rec.videoBitsPerSecond === 12e6, JSON.stringify(rec));
+  await sleep(3600);
+  await page.click('#rec');
+  await page.waitForSelector('#done', { state: 'visible', timeout: 10000 });
+  await page.context().close();
+}
+
 async function installFlow() {
   // On an iPhone the first screen offers "Add to Home Screen" and shows the steps for that iOS.
   const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1';
@@ -753,6 +794,7 @@ try {
   await updateFlow();
   await captureGcFlow();
   await freezeFlow();
+  await settingsFlow();
   await joinFailureFlow();
   await readingFlow();
   await bugFlow();

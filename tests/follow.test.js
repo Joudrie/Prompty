@@ -208,6 +208,72 @@ test('words the recognizer misses are stepped over without skipping lines', () =
   assert.ok(r.last - r.end <= 1, `ended at ${r.end} of ${r.last}`);
 });
 
+// A recognizer that misses some words and gets others wrong, the way a phone does with
+// Shakespeare or singing. Returns how far behind the highlight got, word by word.
+function readBadly({ miss, wrong, seed }) {
+  let n = seed;
+  const rand = () => (n = (n * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  const WRONG = ['the', 'uh', 'and', 'banana', 'window', 'seven', 'of', 'going', 'table'];
+  const tokens = tokenize(ANTONY);
+  const real = tokens.map((t, i) => i).filter(i => tokens[i].norm);
+  const f = createFollower(tokens), t = createTranscriptTracker(f);
+  let idx = 0, results = [], behind = [], ahead = 0, run = 0, longest = 0;
+  for (const line of ANTONY.split('\n').filter(Boolean)) {
+    const ws = line.split(/\s+/).filter(w => normalize(w)), out = [];
+    ws.forEach((w, k) => {
+      const r = rand();
+      if (r >= miss) out.push(r < miss + wrong ? WRONG[Math.floor(rand() * WRONG.length)] : w);
+      const lag = idx + k - real.indexOf(t.update([...results, out.join(' ')]));
+      behind.push(lag); ahead = Math.max(ahead, -lag);
+      run = lag > 3 ? run + 1 : 0; longest = Math.max(longest, run);
+    });
+    results.push(out.join(' '));
+    idx += ws.length;
+  }
+  return { mean: behind.reduce((a, b) => a + b, 0) / behind.length, longest, ahead, endLag: behind[behind.length - 1] };
+}
+
+test('keeps up when one word in five is missed or misheard', () => {
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    const r = readBadly({ miss: 0.1, wrong: 0.1, seed });
+    assert.ok(r.mean < 1, `seed ${seed}: ${r.mean.toFixed(2)} words behind on average`);
+    assert.ok(r.longest <= 6, `seed ${seed}: stayed behind for ${r.longest} words in a row`);
+    assert.ok(r.ahead <= 2, `seed ${seed}: got ${r.ahead} words ahead`);
+  }
+});
+
+test('still finds its way back when two words in five are missed or misheard', () => {
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    const r = readBadly({ miss: 0.2, wrong: 0.2, seed });
+    assert.ok(r.mean < 3.5, `seed ${seed}: ${r.mean.toFixed(2)} words behind on average`);
+    assert.ok(r.longest <= 16, `seed ${seed}: stayed behind for ${r.longest} words in a row`);
+    assert.ok(r.ahead <= 2, `seed ${seed}: got ${r.ahead} words ahead`);
+  }
+});
+
+test('one misheard word in the middle of a line does not lose the place', () => {
+  const f = follow('the quick brown fox jumps over the lazy dog and runs away');
+  f.feed('the quick brown');
+  f.feed('socks');              // "fox" misheard
+  assert.equal(f.pos, 2);
+  f.feed('jumps');
+  assert.equal(f.pos, 4);
+  f.feed('clover lady');        // "over the lazy" lost
+  f.feed('dog and');
+  assert.equal(f.pos, 9);
+});
+
+test('one rare long word is enough to step over a few lost words, a common one is not', () => {
+  const f = follow('we start here and then the magnificent ending comes after all of it');
+  f.feed('we start');
+  f.feed('magnificent');
+  assert.equal(f.pos, 6);
+  const g = follow('we start here and now go then some more and then we stop');
+  g.feed('we start');
+  g.feed('then');
+  assert.equal(g.pos, 1);
+});
+
 test('spelling variants match (honorable and honourable)', () => {
   const f = follow('For Brutus is an honourable man');
   assert.equal(f.feed('for brutus is an honorable man'), 5);

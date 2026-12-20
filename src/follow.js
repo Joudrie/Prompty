@@ -29,69 +29,115 @@ export function similar(a, b) {
   return lev(a, b) <= (long >= 8 ? 2 : 1);
 }
 
+const JUNK = 2;   // misheard words in a row that a match can step over
+
 // pos is the index of the last script word the speaker has said (-1 = none yet).
-// feed() takes only NEW spoken words (see createTranscriptTracker). pos only moves forward:
-// - to the next word, or over a skipped word or two when the words just said lead up to it;
-// - further (up to `lookahead` words) only when at least two of the words just said line up
-//   with the script right before it;
-// - after several words that matched nothing, to where the last four words said appear in a row
-//   (re-sync), unless those words also match what was just read (the speaker repeated a line).
-export function createFollower(tokens, { lookahead = 12, resyncReach = 60, resyncWords = 4 } = {}) {
+// feed() takes only NEW spoken words (see createTranscriptTracker). pos only moves forward, and
+// only the last few words said decide where to:
+// - to the next word whenever it is heard;
+// - over missed or misheard words when the words just said line up with the script on the way
+//   there. The further the jump, the more of them it takes (see `needed`), and a word that
+//   was misheard in between doesn't break the chain;
+// - after a couple of words that matched nothing, further ahead (up to `reach` words) to
+//   where three of the last few words said line up;
+// - never on words that fit what was just read at least as well (the speaker repeated a line).
+export function createFollower(tokens, { lookahead = 12, reach = 60, catchUpAfter = 2, memory = 40 } = {}) {
   let pos = -1, heard = [], lost = 0;
   const real = tokens.map((t, i) => i).filter(i => tokens[i].norm);   // indexes of non-punctuation tokens
   const rank = new Map(real.map((t, r) => [t, r]));
   const rankOf = i => (i < 0 ? -1 : rank.get(i));
+  const norm = r => tokens[real[r]].norm;
+  const places = new Map();   // each word -> where it stands in the script
+  real.forEach((t, r) => places.set(norm(r), [...(places.get(norm(r)) || []), r]));
 
-  // How many of the words heard before the current one line up, in order, just before rank r.
-  // Only words from `floor` on count: words already read can't justify a jump.
-  function context(r, floor) {
-    let score = 0, at = r - 1;
-    // Walk back through what was just said; stop at the first word that doesn't line up.
-    for (let h = heard.length - 2; h >= Math.max(0, heard.length - 4) && at >= floor; h--) {
+  // Is this one of the last few words read?
+  function justRead(w) {
+    for (let q = rankOf(pos), n = 0; q >= 0 && n < 10; q--, n++) if (similar(norm(q), w)) return true;
+    return false;
+  }
+
+  // The words said just before the current one that line up, in order, just before rank r.
+  // Only script words from `floor` on count, and up to `junk` misheard words are stepped over.
+  // `fresh` leaves out words that already moved the place: they can't be counted twice.
+  // Without it, a word from the line just read is no mishearing (the speaker is going back
+  // over that line), so it ends the chain.
+  function leadUp(r, floor, junk, fresh) {
+    const hits = [];
+    let at = r - 1;
+    for (let h = heard.length - 2; h >= Math.max(0, heard.length - 6) && at >= floor; h--) {
+      if (fresh && heard[h].used) break;
       let hit = -1;
       for (let back = 0; back < 3 && at - back >= floor; back++) {
-        if (similar(tokens[real[at - back]].norm, heard[h])) { hit = at - back; break; }
+        if (similar(norm(at - back), heard[h].word)) { hit = at - back; break; }
       }
-      if (hit < 0) break;
-      score++; at = hit - 1;
+      if (hit < 0) { if (junk-- > 0 && (fresh || !justRead(heard[h].word))) continue; break; }
+      hits.push({ rank: hit, next: hit === at });
+      at = hit - 1;
     }
-    return score;
+    return hits;
+  }
+
+  // How sure a match is. Short words count half, a long word that stands only once around
+  // here counts double, and words in an unbroken row count a little extra.
+  function weight(r) {
+    if (norm(r).length < 4) return 0.5;
+    if (norm(r).length < 6) return 1;
+    const here = rankOf(pos);
+    return places.get(norm(r)).filter(q => q >= here - memory && q <= here + reach).length === 1 ? 2 : 1;
+  }
+  const strength = (r, hits) => hits.reduce((sum, h) => sum + weight(h.rank) + (h.next ? 0.25 : 0), weight(r));
+  // What it takes to step over this many words.
+  const needed = skipped => (skipped <= 5 ? 2 : 2.5);
+
+  // Do the same words fit what was just read at least as well? Then the speaker went back
+  // over a line, and a jump forward to where it comes again would be wrong.
+  function rereading(w, sure) {
+    const here = rankOf(pos), floor = Math.max(0, here - memory);
+    for (let q = floor; q <= here; q++) {
+      if (similar(norm(q), w) && strength(q, leadUp(q, floor, JUNK, true)) >= sure) return true;
+    }
+    return false;
   }
 
   function nearby(w) {
     const from = rankOf(pos) + 1, to = Math.min(real.length - 1, from + lookahead - 1);
     for (let r = from; r <= to; r++) {
-      if (!similar(tokens[real[r]].norm, w)) continue;
+      if (!similar(norm(r), w)) continue;
       const skipped = r - from;
       if (skipped === 0) return real[r];
-      // "I", "a", "to": the next word, or over one missed word right after the word just matched.
-      if (w.length < 3) { if (skipped === 1 && context(r, from - 1) >= 1) return real[r]; continue; }
-      // Over a word or two: the word just matched may lead up to it.
-      if (skipped <= 2 && w.length >= 4 && context(r, Math.max(0, from - 1)) >= 1) return real[r];
-      // Further: two of the words just said must sit in the skipped stretch, before this one.
-      if (context(r, from) >= 2) return real[r];
+      // Over one word, or two for a longer word: the word that was just matched leads up to
+      // it, with at most that many misheard words in between. A short word that was only
+      // just read ("the", "and") is as likely the start of a line said again, so it waits.
+      if (skipped <= 2 && pos >= 0 && leadUp(r, from - 1, skipped, false).length) {
+        if (w.length >= 4 || (skipped === 1 && !justRead(w))) return real[r];
+        continue;
+      }
+      // Further: only words said since then count, and they must sit in the skipped stretch.
+      const hits = leadUp(r, from, JUNK, true), sure = strength(r, hits);
+      if (sure >= needed(skipped) && !rereading(w, sure)) return real[r];
     }
     return -1;
   }
 
-  // Does the run of words just heard match the script, in a row, ending at rank r?
-  const runEndsAt = (run, r) => r - run.length + 1 >= 0 && run.every((w, k) => similar(tokens[real[r - run.length + 1 + k]].norm, w));
-
-  function resync() {
-    if (lost < resyncWords || heard.length < resyncWords) return -1;
-    const run = heard.slice(-resyncWords), here = rankOf(pos);
-    // Words that were all just read mean the speaker went back over a line, not forward.
-    const recent = real.slice(Math.max(0, here - 40), here + 1).map(i => tokens[i].norm);
-    if (run.every(w => recent.some(t => similar(t, w)))) return -1;
-    for (let r = here + 1; r < real.length && r <= here + resyncReach; r++) if (runEndsAt(run, r)) return real[r];
+  // Lost the place: look further ahead for where three of the last few words said line up
+  // with the script, nearest first.
+  function catchUp(w) {
+    if (lost < catchUpAfter) return -1;
+    const here = rankOf(pos);
+    for (let r = here + 1; r < real.length && r <= here + reach; r++) {
+      if (!similar(norm(r), w)) continue;
+      const hits = leadUp(r, here + 1, JUNK, true), sure = strength(r, hits);
+      if (hits.length >= 2 && sure >= 2.75 && !rereading(w, sure)) return real[r];
+    }
     return -1;
   }
 
   function step(w) {
-    heard = [...heard, w].slice(-8);
+    const said = { word: w, used: false };
+    heard = [...heard, said].slice(-8);
     let j = nearby(w);
-    if (j < 0) { lost++; j = resync(); }
-    if (j >= 0) { pos = j; lost = 0; }
+    if (j < 0) { lost++; j = catchUp(w); }
+    if (j >= 0) { pos = j; lost = 0; said.used = true; }
   }
 
   return {

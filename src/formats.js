@@ -8,9 +8,9 @@ export const FORMATS = [
 ];
 
 export const QUALITIES = [
-  { id: '720p', short: 720 },
-  { id: '1080p', short: 1080 },
-  { id: '4k', short: 2160 },
+  { id: '720p', short: 720, bitrate: 8e6 },
+  { id: '1080p', short: 1080, bitrate: 12e6 },   // high enough that platforms' own compression has clean footage to work from
+  { id: '4k', short: 2160, bitrate: 24e6 },
 ];
 
 // Largest centered crop of a srcW x srcH frame whose width/height equals ratio.

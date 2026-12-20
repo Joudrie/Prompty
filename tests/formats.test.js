@@ -8,6 +8,11 @@ test('formats are vertical, youtube, square, feed in order', () => {
   assert.deepEqual(QUALITIES.map(q => q.short), [720, 1080, 2160]);
 });
 
+test('Full HD is recorded at 12 Mbps, and higher quality never gets a lower bitrate', () => {
+  assert.equal(QUALITIES.find(q => q.id === '1080p').bitrate, 12e6);
+  assert.deepEqual(QUALITIES.map(q => q.bitrate), [...QUALITIES.map(q => q.bitrate)].sort((a, b) => a - b));
+});
+
 test('cropRect takes a centered 9:16 slice of a landscape frame', () => {
   assert.deepEqual(cropRect(1920, 1080, 9 / 16), { sx: 656, sy: 0, sw: 608, sh: 1080 });
 });

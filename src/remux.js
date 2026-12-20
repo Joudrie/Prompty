@@ -108,6 +108,7 @@ function collector(sealAt = 8 << 20) {
   };
 }
 
+const TICK = 0.001;     // seconds between forced timestamps: big enough to survive rounding into the file's own clock
 const MAX_FRAME = 1;   // seconds; a longer "frame" at the very end is a writing error
 
 // Rebuilds a recording made in pieces as one ordinary MP4. Every frame and sound packet is
@@ -126,7 +127,7 @@ export async function remuxToMp4(blob, lib, { sealAt } = {}) {
   const tracks = [];
   const add = async (track, source, isVideo) => {
     const iterator = new EncodedPacketSink(track).packets()[Symbol.asyncIterator]();
-    const t = { source, iterator, meta: { decoderConfig: await track.getDecoderConfig() }, first: await track.getFirstTimestamp(), next: null, isVideo };
+    const t = { source, iterator, meta: { decoderConfig: await track.getDecoderConfig() }, first: await track.getFirstTimestamp(), next: null, isVideo, last: -1, started: false };
     t.next = (await iterator.next()).value ?? null;
     tracks.push(t);
   };
@@ -146,13 +147,21 @@ export async function remuxToMp4(blob, lib, { sealAt } = {}) {
     for (const c of tracks) if (c.next && (!t || c.next.timestamp < t.next.timestamp)) t = c;
     if (!t) break;
     const p = t.next;
+    t.next = (await t.iterator.next()).value ?? null;
+    if (t.isVideo && !t.started && p.type !== 'key') continue;   // a video can only start on a full frame
+    t.started = true;
+    // iPhone's pieces can overlap by a hair (one began at 12.4466s after a frame at 12.4483s),
+    // and a file can't hold time going backwards. So within each track every timestamp is
+    // forced to come after the one before it. Recorders write frames in the order they are
+    // shown, so this never reorders anything.
+    const timestamp = Math.max(0, p.timestamp - zero, t.last + TICK);
+    t.last = timestamp;
     const fixed = p.clone({
-      timestamp: Math.max(0, p.timestamp - zero),
+      timestamp,
       duration: p.duration > MAX_FRAME || !(p.duration >= 0) ? (t.isVideo ? 1 / 30 : 0) : p.duration,
     });
     await t.source.add(fixed, t.meta);
     t.meta = undefined;   // the decoder details only go with the first packet
-    t.next = (await t.iterator.next()).value ?? null;
   }
   await output.finalize();
   return out.blob('video/mp4');
